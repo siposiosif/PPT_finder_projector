@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="{{ language }}">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PPT Finder · {{ 'Voice' if language == 'en' else 'Voce' }}</title>
+<link rel="icon" type="image/x-icon" href="/static/ppt-finder.ico">
+<style>
+  body { font: 1.1rem system-ui; margin: 12vh auto; max-width: 38rem; padding: 2rem; color-scheme: light dark; background: Canvas; color: CanvasText }
+  progress { width: 100% }
+</style>
+<h1>PPT Finder · {{ 'Voice' if language == 'en' else 'Voce' }}</h1>
+<progress></progress>
+<p role="status">{{ 'Preparing local speech recognition. You can continue searching in the operator window.' if language == 'en' else 'Se pregătește recunoașterea vocală locală. Poți continua căutarea în fereastra operatorului.' }}</p>
+<script>
+  (async () => {
+    try {
+      const start = await fetch('/api/voice/start', {method: 'POST', headers: {'X-PPT-Access-Code': {{ access_code | tojson }}}});
+      if (!start.ok) throw new Error();
+      while (true) {
+        const status = await (await fetch('/api/voice/status')).json();
+        if (status.state === 'ready') { location.replace(status.url); return; }
+        if (status.state !== 'starting') throw new Error();
+        await new Promise(resolve => setTimeout(resolve, 750));
+      }
+    } catch {
+      document.querySelector('progress').hidden = true;
+      document.querySelector('p').textContent = {{ ('Could not start Voice. Check .cache/ppt-finder.log and restart PPT Finder.' if language == 'en' else 'Vocea nu a putut porni. Verifică .cache/ppt-finder.log și repornește PPT Finder.') | tojson }};
+    }
+  })();
+</script>
+</html>

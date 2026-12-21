@@ -1,245 +1,145 @@
-# 📽️ PPT Finder & Live Presentation Suite (v2.0)
+# PPT Finder
 
-![Platform](https://img.shields.io/badge/Platform-Windows%2064--bit-0078D6?logo=windows&logoColor=white)
-[![Python](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![NVIDIA CUDA](https://img.shields.io/badge/NVIDIA-CUDA%20FP16-76B900?logo=nvidia&logoColor=white)](https://developer.nvidia.com/cuda-zone)
-[![Flask](https://img.shields.io/badge/Flask-000000?logo=flask&logoColor=white)](https://flask.palletsprojects.com/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
-[![PyTorch](https://img.shields.io/badge/PyTorch-EE4C2C?logo=pytorch&logoColor=white)](https://pytorch.org/)
-[![License](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
+[Instrucțiuni și lista comenzilor în limba română (TXT)](README_RO.txt)
 
-An intelligent, modular live presentation and projection system for Windows. Built for live church services, conferences, and presentations, it combines **instant full-text search across thousands of PowerPoint presentations and Bible verses**, **remote smartphone slide control over local Wi-Fi**, and **offline Romanian real-time speech recognition (ASR)** for real-time live assistance.
+PPT Finder runs local song search, slide previews, audience projection, PowerPoint control, the mobile remote, Bible lookup, online lyrics and Romanian voice recognition from one Windows executable.
 
----
+## Install on Windows
 
-## 🌟 Key Features
+Run **PPT-Finder-Setup.exe** on 64-bit Windows. Setup installs PPT Finder under `%LOCALAPPDATA%\Programs\PPT Finder` for the current Windows user. Open **PPT Finder** from Start. **PPT Finder - Launch options** lists all 23 shortcuts. Run the new installer to update an existing installation. Close the running application first.
 
-- 🔍 **Instant Presentation & Lyric Search**
-  - High-speed indexed search across PPT and PPTX files with relevance scoring.
-  - Direct integration with open-source Bible databases (`open-bibles-master`) and Christian hymn catalogs (`Resurse Creștine`).
-- 📱 **Mobile Wi-Fi Remote Control**
-  - Dedicated mobile web interface (`/remote`) accessible over the local network via QR code or a one-time dynamic security PIN.
-  - Advance or rewind slides, switch songs, and trigger presentations directly from your phone or tablet without third-party apps.
-- 🎯 **Non-Intrusive PowerPoint COM Control**
-  - Seamlessly automates Microsoft PowerPoint via Windows COM API.
-  - The search and indexing processes run independently from the presentation engine, preventing live slide interruptions or freezes in front of the audience.
-- 🎙️ **Offline Romanian Real-Time Speech Recognition (ASR)**
-  - Powered by NVIDIA's `parakeet-tdt-0.6b-v3` running locally on CUDA in FP16.
-  - Low-latency acoustic streaming (~0.8s chunks) with background noise calibration.
-  - Zero cloud latency, completely private, and works with no internet connection.
-- 🌐 **Bilingual Interface**
-  - Switch entire UI between **Română** (`language=ro`) and **English** (`language=en`) via `config.txt`.
-- 🚀 **Zero-Install Portable Mode (`Move&Execute`)**
-  - Fully standalone, pre-packaged executable bundle for plug-and-play deployment on any presentation PC.
+Setup verifies the files it extracts, keeps personal settings and downloaded models, and registers an uninstaller in **Settings → Apps → Installed apps**. Removing an installed copy leaves personal files on disk. A portable copy is separate. Its settings and index are not automatically copied to an installed copy.
 
----
+## Run the application
 
-## 🏗️ System Architecture
+Open `release\PPT_Finder.exe` from a writable folder on 64-bit Windows. The operator page and audience page open separately. The executable contains the interface, translations and speech libraries. Your presentations, settings and model weights stay separate so you can update them independently.
 
-```mermaid
-flowchart TD
-    subgraph Launcher ["🚀 Orchestrator & Launchers"]
-        BAT["Start Live Apps.bat"] --> PY_LAUNCHER["start_apps.py / run_apps.ps1"]
-    end
+1. Open **Settings** (Setări), add the folders containing your PPT and PPTX songs, and click **Reindex**. If you have a previous installation, reuse its `config.txt` and `ppt_index.json` beside the executable.
+2. Type a title, lyric, number such as `#124`, or reference such as `Ioan 3:16`. Press **Enter** or click **Search**. Typing alone makes no search requests. Editing the query clears the selection and discards late results.
+3. Press **↑** or **↓** to select a local result. Press **Enter** again to open the selected file in the Windows default app.
+4. Choose **Project text** for the separate audience window. Choose **PowerPoint COM** in COM mode to control a native presentation. Only a successful COM open clears an active text projection. Opening a file through its Windows association leaves projection controls unchanged.
 
-    subgraph Service1 ["📽️ PPT Finder (Port :8080)"]
-        PY_LAUNCHER -->|Spawns| FLASK_APP["Flask Server (ppt_server.py / ppt_finder.py)"]
-        FLASK_APP --> INDEX["Search Engine & Cache (ppt_index.json)"]
-        FLASK_APP --> BIBLE["Bible & Lyrics Modules"]
-        FLASK_APP -->|COM API| PPT_COM["PowerPoint Slide Show"]
-        FLASK_APP --> WEB_UI["Desktop & Projector Web UI (/projector)"]
-        FLASK_APP --> MOBILE_REMOTE["Mobile Web Remote (/remote?code=...)"]
-    end
+Each launch loads the saved index, then checks configured folders in the background. Existing results remain available during that check. Use **Reindex** after changing the library during a session. The scanner preserves cached files from unavailable folders and reads slides without opening PowerPoint. Image-only slides keep their position.
 
-    subgraph Service2 ["🎙️ Romanian ASR (Port :8765)"]
-        PY_LAUNCHER -->|Spawns| FASTAPI_APP["FastAPI / Uvicorn Server (web_server.py)"]
-        FASTAPI_APP --> AUDIO["Windows Microphone (16 kHz Resampled)"]
-        FASTAPI_APP --> CUDA_MODEL["NVIDIA Parakeet TDT (CUDA FP16)"]
-        FASTAPI_APP --> ASR_WS["WebSocket Live Transcription UI"]
-    end
+### Bible search
 
-    SMARTPHONE["📱 Phone / Tablet"] -.->|Local Wi-Fi| MOBILE_REMOTE
-    AUDIENCE["🖥️ Projector Screen"] <--- PPT_COM
-```
+Select a translation and type a book name, a reference, a range, or words you remember. These examples use the Romanian translation.
 
----
+| Search | First result |
+| --- | --- |
+| `Ioan` | Ioan 1:1 |
+| `Ioan 3` | Ioan 3:1 |
+| `Ioan 3 16` or `Ioan 3:16` | Ioan 3:16 |
+| `1 Ioan 4 8` | 1 Ioan 4:8 |
+| `Psalmul 23` or `Pslam 23` | Psalmii 23:1 |
+| `1 Corinteni 13:4-8` | 1 Corinteni 13:4, followed by verses 5–8 |
 
-## 📋 Requirements
+You can also say a short reference in one phrase, such as “Ioan trei șaisprezece” or “Psalmul douăzeci și trei”. The voice feature looks up these references locally in the Romanian Cornilescu Bible. The Bible column ranks up to 12 matches. Exact names and phrases score 100% after ignoring case, accents and punctuation. Other results reflect spelling, word coverage and word order.
 
-### Minimum Requirements:
-- **Operating System:** Windows 10 or Windows 11 (64-bit)
-- **Presentation Viewer:** Microsoft PowerPoint (for COM control) or any default PPT/PPTX viewer
-- **Network:** Shared local Wi-Fi / LAN network (for mobile remote control)
+For example, searching for `Domnul este pastrul meu` in the Romanian Cornilescu translation finds **Psalmii 23:1** despite the missing letter. **Project text** opens the chapter at the selected verse. The audience sees the original text without the score.
 
-### For Voice Recognition (ASR):
-- **GPU:** NVIDIA GPU with CUDA support (Compute Capability 7.0+ recommended, e.g., GTX 1660 / RTX series or better)
-- **NVIDIA Driver:** Up-to-date Game Ready or Studio Driver
-- **Disk Space:** ~3 GB free space for model weights and cache
+## Windows shortcuts
 
----
+Open **PPT Finder** from Start to use the local desktop window. **PPT Finder - Launch options** opens the same folder as `release\Shortcuts`. Choose one shortcut at a time. Close the running app before switching modes on the same ports.
 
-## ⚡ Quick Start
+| Folder | What the shortcuts do |
+| --- | --- |
+| Desktop | Open a native window and launch the projector on demand. |
+| Browser | Open the operator and projector pages in the default browser. |
+| Background | Run without opening a window. Visit `http://127.0.0.1:8080` on this computer. |
+| Ports | Use port 9000 for PPT Finder, port 9001 for voice, or both. |
+| Diagnostics | Check the app or the app and voice libraries. Read `release\.cache\ppt-finder.log` for the results. |
 
-### Option A: Portable Standalone (No Python Needed)
-1. Download or navigate to the `Move&Execute/` folder.
-2. Edit `config.txt` to set your presentations folder and UI language:
-   ```ini
-   language=ro
-   D:\Prezentari\Cantari
-   ```
-3. Run:
-   - **`Start All Apps.bat`** — Starts PPT Finder in local desktop mode + Voice Recognition.
-   - **`Start All Apps - COM Server.bat`** — Starts PPT Finder in Server mode (with COM slide automation + Mobile Remote) + Voice Recognition.
+Desktop, Browser and Background each include Local, PowerPoint and LAN Remote + PowerPoint, with optional voice preloading. LAN Remote enables the phone remote on your local network. Voice preloading leaves the microphone off.
 
----
+For a **portable copy only**, run `Register-PPT-Finder.cmd` beside the executable to register it under your Windows account. Removing this registration through **Settings → Apps → Installed apps** removes the Windows entries. The portable folder and your data stay intact. Remove the registration before moving the folder.
 
-### Option B: Running from Source (Developer Setup)
+## Checking for updates
 
-#### 1. Clone the Repository
-```bash
-git clone https://github.com/siposiosif/PPT_finder_projector.git
-cd PPT_finder_projector
-```
+The local operator checks both official sites once per launch, in parallel, and offers only the newest stable release if it is newer than the running build. Offline or invalid responses do not block search or projection. **Update** opens the official installer download in the browser. Close PPT Finder and run the download to install. **Ignore** lasts until the next launch. **Never ask again** turns checks off, including on restart. Open **Settings** to turn checks back on or run a manual check.
 
-#### 2. Set Up PPT Finder
-```powershell
-cd ppt-finder
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-cd ..
-```
+The app sends no local files, search queries or machine identifier to the version endpoints. The preference is stored in `update-settings.json` beside the executable. Presentation screens and LAN remotes cannot change it.
 
-#### 3. Set Up Romanian Real-time ASR
-```powershell
-cd romanian-realtime-asr
-.\setup.ps1
-cd ..
-```
+## Launch options
 
-#### 4. Launch Both Applications
-You can launch both apps simultaneously using the unified launcher:
+Run the following commands from the repository root or add the flags to a Windows shortcut.
 
-```powershell
-# Standard local desktop mode
-.\run_apps.ps1
+| Command | Behavior |
+| --- | --- |
+| `.\release\PPT_Finder.exe` | Local operator and projector on port 8080, using the default viewer |
+| `.\release\PPT_Finder.exe --com` | Add native PowerPoint control on this computer |
+| `.\release\PPT_Finder.exe --server` | Enable PowerPoint control and the remote on the local network |
+| `.\release\PPT_Finder.exe --voice` | Preload local speech recognition |
+| `.\release\PPT_Finder.exe --native-window` | Use a desktop operator window with an independent projector window |
+| `.\release\PPT_Finder.exe --headless` | Start the service without opening pages |
 
-# Server mode (Enables PowerPoint COM automation & Mobile LAN remote)
-.\run_apps.ps1 -Server
-```
+Combine flags as needed. Use `--ppt-port 9000 --voice-port 9001` to change ports. The browser launcher keeps serving after browser tabs close. Use native window mode for a desktop application that exits when its windows close. PowerPoint COM requires desktop Microsoft PowerPoint. Use server mode on a trusted LAN and open the URL or QR code shown under **Remote**. The access code changes on each launch. The operator page and the integrated speech service stay local.
 
-Or run directly with Python:
-```powershell
-python start_apps.py --server --ppt-port 8080 --voice-port 8765
-```
+### Settings and data
 
----
-
-## 📱 Using the Mobile Remote Control
-
-When running in **Server Mode** (`-Server` or `Start All Apps - COM Server.bat`):
-
-1. Ensure your smartphone or tablet is connected to the **same Wi-Fi network** as the presentation PC.
-2. Check the PPT Finder console window or navigate on the PC browser to `http://localhost:8080`.
-3. Scan the generated **QR Code** or navigate to:
-   ```text
-   http://<PC-IP-ADDRESS>:8080/remote?code=XXXXXXXX
-   ```
-4. **Features available on your phone:**
-   - ⏩ Next slide / ⏪ Previous slide
-   - 🔍 Search and launch song presentations on the fly
-   - 📖 Jump to Bible verses
-   - 🔒 Security PIN resets automatically on application restart for peace of mind.
-
----
-
-## ⚙️ Configuration (`config.txt`)
-
-Both the portable and source distributions use `config.txt`:
-
-```ini
-# UI Language: 'ro' for Romanian (default), 'en' for English
-language=ro
-
-# Presentation directories to index (one path per line):
-D:\Cantari
-D:\Biserica\Prezentari
-C:\Users\Username\Documents\Slides
-```
-
-> **Note:** The voice recognition model always transcribes Romanian speech; the `language` setting alters the web interface text.
-
----
-
-## 📁 Repository Structure
+The application creates `config.txt`, `ppt_index.json` and `.cache\ppt-finder.log` beside the executable. In source mode these live in `ppt-finder\`. The configuration has a language and one absolute folder per line.
 
 ```text
-PPT_finder_projector/
-├── Move&Execute/                 # 📦 Portable pre-compiled distribution
-│   ├── PPT_Finder.exe           # Standalone local PPT Finder
-│   ├── PPT_Server.exe           # Standalone COM Server with LAN Remote
-│   ├── Voice_Recognition/       # Standalone NVIDIA ASR runtime
-│   ├── model-cache/             # Offline neural network weights
-│   └── config.txt               # Main configuration file
-│
-├── ppt-finder/                   # 📽️ PPT Finder microservice
-│   ├── app/                     # Flask backend, indexing, COM controller
-│   ├── open-bibles-master/      # Bible translations database
-│   ├── templates/               # Jinja2 templates (index, projector, remote)
-│   ├── static/                  # Stylesheets & client-side scripts
-│   ├── ppt_finder.py            # Local desktop launcher
-│   ├── ppt_server.py            # Full COM / Server launcher
-│   └── requirements.txt         # Python dependencies
-│
-├── romanian-realtime-asr/        # 🎙️ Romanian Speech Recognition microservice
-│   ├── realtime_asr.py          # NVIDIA Parakeet TDT streaming engine
-│   ├── web_server.py            # FastAPI / WebSocket streaming server
-│   ├── setup.ps1                # Automated CUDA venv setup script
-│   ├── run.ps1                  # CLI voice transcription runner
-│   └── requirements.txt         # PyTorch & Transformers dependencies
-│
-├── .runtime/logs/                # 📝 Centralized runtime logs
-├── start_apps.py                 # 🐍 Unified process orchestrator
-├── run_apps.ps1                  # ⚡ PowerShell launcher
-├── Start Live Apps.bat           # 🖱️ Double-click Windows launcher
-└── LICENSE                       # MIT License
+language=ro
+D:\Cântări Comun
+D:\Prezentări
 ```
 
----
+Set `language=en` for English. Local XML files in `open-bibles-master\` override bundled translations of the same key. Online lyric searches send the submitted query to Resurse Creștine. Local song and Bible results can work offline.
 
-## 🛠️ Port & Service Overview
+### Speech recognition
 
-| Service | Port | Default URL | Purpose |
-| :--- | :---: | :--- | :--- |
-| **PPT Finder** | `8080` | `http://localhost:8080` | Main search, presentation projection, & mobile remote |
-| **Romanian ASR** | `8765` | `http://localhost:8765` | Live speech transcription & WebSocket feed |
+Select **Voice** in the operator window. The same application starts a loopback WebSocket service on port 8765. The first activation per launch needs time and several GB of temporary space for the GPU libraries. The microphone stays off until you start it. Use a CUDA-capable NVIDIA GPU and compatible drivers. The first model load needs internet access or an existing model cache. Keep `model-cache\`, `voice-models.json` and `voice-settings.json` beside the executable when upgrading.
 
-Both ports can be customized at startup:
+See [voice controls and diagnostics](ppt-finder/app/voice/README.md) for recording, playback, model selection and Bible lookup.
+
+## Build from source
+
+The application has one entry point, `ppt-finder/ppt_finder.py`, and one PyInstaller specification. The tested toolchain is Python 3.13 x64 and PyInstaller 6.21.0. Use a dedicated environment because the packaging step includes its installed dependencies. From PowerShell in the repository root, run
+
 ```powershell
-python start_apps.py --server --ppt-port 9000 --voice-port 9001
+Set-Location ppt-finder
+.\setup.ps1 -WithVoice
+.\.venv\Scripts\Activate.ps1
+python restore_bibles.py
+python ppt_finder.py --com
 ```
 
----
+For search and projection development alone, omit `-WithVoice`. To build the complete executable, install the voice dependencies and use
 
-## 🔍 Troubleshooting
+```powershell
+.\build.ps1 -Installer
+```
 
-- **Microphone not detected or picking up wrong input:**
-  Run `.\romanian-realtime-asr\run.ps1 --list-devices` to list your audio devices, then pass `--device <index>`.
-- **Port occupied error:**
-  Make sure previous instances of PPT Finder or Uvicorn are closed, or change the port via `--ppt-port` and `--voice-port`. Check `.runtime/logs/launcher.log` for diagnostics.
-- **PowerPoint COM control not working:**
-  Ensure you started the app with `--server` or using `Start All Apps - COM Server.bat`, and that Microsoft PowerPoint is installed on the host machine.
-- **CUDA / Out of Memory on GPU:**
-  Ensure your NVIDIA drivers are up to date. You can run `.\run.ps1 --smoke-test` inside `romanian-realtime-asr` to verify CUDA availability.
+Distribute only **dist/PPT-Finder-Setup.exe**. The build also writes **dist/version.json** for the two websites. See [Publishing an update](ppt-finder/installer/README.md). The optional illustrated guide is included when present. The portable files and machine-specific shortcuts go into `release\`. Keep that working folder private, as it can include personal settings, the song index and voice models.
 
----
+The repository tracks the build inputs, tests and original artwork. The 46 Bible translations and notices come from a pinned [Open Bibles](https://github.com/seven1m/open-bibles) revision. Run `python restore_bibles.py --check` to check the local copies without internet. Downloaded dependencies, model weights, installer binaries, logs and user data stay out of source control.
 
-## 📄 License
+Git ignores `release\` and the compressed resources in `.build\`. Use `.\build.ps1 -ReuseResources` only if both resource archives are present and the voice dependencies, packaging script and translation files are unchanged. To use a separate existing Python environment for the speech dependencies, pass its absolute path with `-VoiceEnv`. Use the same Python architecture and minor version.
 
-This project is licensed under the [MIT License](file:///d:/Advanced%20search/LICENSE).
+## Verification
 
----
+Run the following from the source directory. The JavaScript tests use Node's built-in test runner.
 
-## 🤝 Contributing & Feedback
+```powershell
+python -m unittest discover -s tests -v
+node --test tests/search_ui.test.cjs tests/update_ui.test.cjs
+python installer/test_setup.py -v
+python tests/benchmark_search.py
+```
 
-Contributions, feature requests, and bug reports are welcome! Feel free to open an issue or pull request on [GitHub](https://github.com/siposiosif/PPT_finder_projector).
+The benchmark uses the existing index and configured paths. It times twelve queries against the local Flask route, including JSON decoding. It reports the first request separately from the median of three repeats. It does not measure browser rendering, online searches, PowerPoint startup or initial extraction. Use `--app-dir` to compare another checkout with the same index and configuration, and `--save-results` to compare ranks, scores and snippets.
+
+On the supplied 2,132-deck cache, a Windows test run produced identical local results for all 12 queries. Eleven searches returned 100 matches each. The numeric query was a miss. The following figures are medians across the queries, with memory measured in separate Python processes before loading Bible or voice data.
+
+| Measurement | Previous code | Unified code |
+| --- | ---: | ---: |
+| First request per query | 176.65 ms | 7.53 ms |
+| Repeated request | 173.01 ms | 1.11 ms |
+| Working set after loading the index | 92.78 MiB | 60.93 MiB |
+
+These are local measurements. The original implementation repeatedly opened the configuration and checked paths on disk, so the speedup depends on storage latency. The 200× target was exceeded on some repeated multiword searches but was not reached across the full workload.
+
+Run `PPT_Finder.exe --self-test` to check the packaged pages, local search and Romanian Bible without opening Office. Add `--voice` to load the speech dependencies, WebSocket routes, Parakeet and Whisper code offline. The log records the result. This check does not bind a port, load model weights or test GPU transcription.
+
+[MIT license](LICENSE)

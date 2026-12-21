@@ -20,11 +20,15 @@ from app.core.indexer import IndexManager, extract_ppt_text_carving, extract_ppt
 from app.core.ppt_controller import control_powerpoint_slideshow, get_powerpoint_slideshow_status, open_powerpoint_presentation
 from app.services.bible_service import bible_service
 from app.services.events_service import event_bus
+from app.services.voice_service import voice_service
+from app.services.song_search import SongSearch
+from app.services.update_service import update_service
 from app.services.web_lyrics_service import WebLyricsUnavailable, web_lyrics_service
 
 logger = logging.getLogger(__name__)
 main_bp = Blueprint('main', __name__)
 indexer = IndexManager()
+song_search = SongSearch(indexer)
 indexer.on_state_change = lambda state: event_bus.publish('indexing_state', state)
 projection_lock = threading.RLock()
 projection_state = {
@@ -154,8 +158,30 @@ def home():
         remote_url=f'{network_url}/remote?code={REMOTE_ACCESS_CODE}',
         projector_url=f'{network_url}/projector?code={REMOTE_ACCESS_CODE}',
         bible_versions=bible_service.get_available_versions(), com_enabled=com_enabled(), ui_language=ui_language,
-        voice_url=os.environ.get('PPT_FINDER_VOICE_URL', 'http://127.0.0.1:8765'),
+        voice_url=os.environ.get('PPT_FINDER_VOICE_URL', '/voice'),
     )
+
+
+@main_bp.get('/voice')
+def voice_page():
+    if not is_local_request():
+        abort(403)
+    return render_template('voice.html', language=get_ui_language(), access_code=REMOTE_ACCESS_CODE)
+
+
+@main_bp.post('/api/voice/start')
+def voice_start_api():
+    if not is_local_request() or not has_access_code():
+        abort(403)
+    voice_service.start()
+    return jsonify(success=True)
+
+
+@main_bp.get('/api/voice/status')
+def voice_status_api():
+    if not is_local_request():
+        abort(403)
+    return jsonify(voice_service.status())
 
 
 @main_bp.route('/projector')
@@ -246,8 +272,26 @@ def reindex_api():
 @main_bp.route('/api/search')
 @requires_presentation_access
 def search_api():
-    results, is_numeric = indexer.search(query_value(), limit=100)
-    return jsonify(results=[item for item in results if is_safe_path(item.get('path'))], is_numeric=is_numeric)
+    return Response(song_search.response(query_value()), mimetype='application/json')
+
+
+@main_bp.route('/api/updates', methods=['GET', 'POST'])
+def updates_api():
+    if not is_local_request():
+        abort(403)
+    if request.method == 'GET':
+        return jsonify(update_service.check(manual=request.args.get('check') == '1'))
+    data = json_object()
+    try:
+        if set(data) == {'enabled'}:
+            return jsonify(update_service.set_enabled(data['enabled']))
+        if set(data) == {'ignore'}:
+            return jsonify(update_service.ignore(data['ignore']))
+    except ValueError:
+        abort(400)
+    except OSError:
+        abort(500, description='Nu am putut salva opțiunea pentru actualizări.')
+    abort(400)
 
 
 @main_bp.route('/api/bible/versions')
@@ -260,7 +304,8 @@ def bible_versions_api():
 @requires_presentation_access
 def bible_search_api():
     results = bible_service.search(query_value(), version_key=request.args.get('version'), limit=12)
-    return jsonify([{'ref': verse['ref'], 'text': verse['text']} for verse in results])
+    return jsonify([{'ref': verse['ref'], 'text': verse['text'], 'score': verse['score']}
+                    for verse in results])
 
 
 @main_bp.route('/api/bible/verses')

@@ -7,12 +7,13 @@ import posixpath
 import re
 import tempfile
 import threading
+import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from xml.etree import ElementTree
 
 from app.core.config import INDEX_FILE, load_config
-from app.core.search_engine import normalize_text, SearchIndex
+from app.core.search_engine import normalize_content, normalize_text, SearchIndex
 
 logger = logging.getLogger(__name__)
 
@@ -24,14 +25,137 @@ def _normalize_slide_text(text):
     return text.replace("\r\n", "\n").replace("\r", "\n").replace("\v", "\n")
 
 
+def _canonical(path):
+    return os.path.normcase(os.path.realpath(os.path.abspath(path)))
+
+
+def _resolve_cached_paths(documents):
+    # A single directory listing identifies symlinks without a separate file
+    # probe for every song, including when a whole drive is disconnected.
+    parents = {}
+    resolved = {}
+    for path in documents:
+        parent, name = os.path.split(os.path.abspath(path))
+        if parent not in parents:
+            links = set()
+            try:
+                with os.scandir(parent) as entries:
+                    links.update(os.path.normcase(entry.name) for entry in entries if entry.is_symlink())
+            except PermissionError:
+                # Directory listings may be forbidden even when a file can be
+                # opened directly. Resolve each path in that case.
+                links = None
+            except OSError:
+                # Offline drive. Use the same cached parent for the whole folder.
+                pass
+            parents[parent] = _canonical(parent).rstrip(os.sep) + os.sep, links
+        prefix, links = parents[parent]
+        name = os.path.normcase(name)
+        resolved[path] = _canonical(path) if links is None or name in links else prefix + name
+    return resolved
+
+
+def _scan_folders(folders):
+    """Use the metadata returned by Windows directory enumeration, once per file."""
+    pending = list(reversed(folders))
+    visited = set()
+    files = {}
+    resolved = {}
+    unavailable = set()
+    roots = tuple(_canonical(folder).rstrip(os.sep) + os.sep for folder in folders)
+    while pending:
+        folder = pending.pop()
+        key = os.path.normcase(folder)
+        if key in visited:
+            continue
+        visited.add(key)
+        try:
+            with os.scandir(folder) as entries:
+                prefix = _canonical(folder).rstrip(os.sep) + os.sep
+                if not prefix.startswith(roots):
+                    continue
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            # Junctions can make cycles even when symlinks are skipped.
+                            if not (hasattr(entry, "is_junction") and entry.is_junction()):
+                                pending.append(entry.path)
+                        elif not entry.name.startswith("~$") and entry.name.lower().endswith((".ppt", ".pptx")):
+                            if entry.is_symlink():
+                                target = _canonical(entry.path)
+                                if not target.startswith(roots):
+                                    continue
+                            else:
+                                target = prefix + os.path.normcase(entry.name)
+                            if entry.is_file():
+                                files[entry.path] = entry.stat().st_mtime
+                                resolved[entry.path] = target
+                    except OSError:
+                        unavailable.add(os.path.normcase(entry.path))
+        except OSError:
+            unavailable.add(key)
+    return files, resolved, unavailable
+
+
+def _unavailable(path, unavailable):
+    """Match a failed path or ancestor without matching sibling folder prefixes."""
+    path = os.path.normcase(os.path.abspath(path))
+    while path not in unavailable:
+        parent = os.path.dirname(path)
+        if parent == path:
+            return False
+        path = parent
+    return True
+
+
+def _title_document(path):
+    name = os.path.basename(path)
+    title = os.path.splitext(name)[0]
+    return {
+        "path": path, "name": name, "title": title, "norm_title": normalize_text(title),
+        "mtime": 0, "content": "", "norm_content": "", "slides": [],
+        "extraction_version": EXTRACTION_VERSION,
+    }
+
+
+def _read_document(item):
+    """Extract lyrics from files only. Never attach to a live PowerPoint process."""
+    path, mtime = item
+    try:
+        if path.lower().endswith(".pptx"):
+            slides = extract_pptx_slides(path)
+        else:
+            carved = extract_ppt_text_carving(path)
+            slides = [part.strip() for part in re.split(r"\n\n+", carved) if part.strip()]
+        if not slides:
+            return path, None
+        first_words = " ".join(" ".join(slide.split(None, 5)[:5]) for slide in slides)
+        content = "\n".join(slides)
+        if first_words:
+            content += "\n\n" + first_words
+        document = _title_document(path)
+        norm_content, norm_lines = normalize_content(content)
+        document.update(
+            mtime=mtime, content=content, norm_content=norm_content, norm_lines=norm_lines,
+            slides=[{"label": f"Slide {i}", "text": text} for i, text in enumerate(slides, 1)],
+        )
+        return path, document
+    except Exception:
+        logger.warning("Could not index %s", path, exc_info=True)
+        return path, None
+
+
 class IndexManager:
     """Thread-safe file-only indexer that never opens or closes the audience's app."""
 
     def __init__(self):
         self.index_data = {}
+        self.resolved_paths = {}
         self.lock = threading.Lock()
         self.save_lock = threading.Lock()
         self.search_index = SearchIndex()
+        self.generation = 0
+        self._persisted_generation = None
         self.state = {
             "status": "idle",
             "text": "Index idle",
@@ -73,10 +197,14 @@ class IndexManager:
                 raw = json.load(source)
             if not isinstance(raw, dict):
                 raise ValueError("Index cache must contain a document mapping")
-            documents = {}
+            # Replace parsed entries in place so their old strings/slide lists
+            # can be reclaimed before building the inverted index.
+            documents = raw
+            invalid = []
             for path, value in raw.items():
-                if not isinstance(path, str) or not path or not isinstance(value, dict):
+                if not isinstance(path, str) or not path or "\x00" in path or not isinstance(value, dict):
                     logger.warning("Skipping malformed index entry")
+                    invalid.append(path)
                     continue
                 name = value.get("name")
                 name = name if isinstance(name, str) else os.path.basename(path)
@@ -104,17 +232,24 @@ class IndexManager:
                     {"label": slide.get("label", f"Slide {idx + 1}"), "text": _normalize_slide_text(slide["text"])}
                     for idx, slide in enumerate(slides)
                 ]
+                norm_content, norm_lines = normalize_content(content)
                 documents[path] = {
                     "path": path, "name": name, "title": title,
                     "norm_title": normalize_text(title), "mtime": mtime,
-                    "content": content, "norm_content": normalize_text(content),
+                    "content": content, "norm_content": norm_content, "norm_lines": norm_lines,
                     "slides": slides, "extraction_version": version,
                 }
+            for path in invalid:
+                del documents[path]
             replacement = SearchIndex()
             replacement.build_from_documents(documents)
+            resolved = _resolve_cached_paths(documents)
             with self.lock:
                 self.index_data = documents
                 self.search_index = replacement
+                self.resolved_paths = resolved
+                self.generation += 1
+                self._persisted_generation = self.generation
             logger.info("Loaded %s indexed presentations.", len(documents))
             return True
         except Exception:
@@ -129,16 +264,30 @@ class IndexManager:
             # Document objects are replaced rather than mutated after insertion.
             with self.lock:
                 snapshot = dict(self.index_data)
+                generation = self.generation
             temp_name = None
             try:
                 directory = os.path.dirname(os.path.abspath(INDEX_FILE))
                 os.makedirs(directory, exist_ok=True)
                 with tempfile.NamedTemporaryFile("w", dir=directory, delete=False, encoding="utf-8") as target:
                     temp_name = target.name
-                    json.dump(snapshot, target, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+                    # Use the fast JSON encoder one deck at a time, keeping peak
+                    # memory independent of the total amount of text in the library.
+                    target.write("{")
+                    for i, (path, document) in enumerate(snapshot.items()):
+                        if i:
+                            target.write(",")
+                        target.write(json.dumps(path, ensure_ascii=False))
+                        target.write(":")
+                        cached = document.copy()
+                        cached.pop("norm_lines", None)
+                        target.write(json.dumps(cached, ensure_ascii=False, separators=(",", ":"), allow_nan=False))
+                    target.write("}")
                     target.flush()
                     os.fsync(target.fileno())
                 os.replace(temp_name, INDEX_FILE)
+                with self.lock:
+                    self._persisted_generation = generation
                 return True
             except Exception:
                 logger.exception("Error saving index")
@@ -156,7 +305,8 @@ class IndexManager:
 
     def get_document(self, file_path):
         with self.lock:
-            return copy.deepcopy(self.index_data.get(file_path))
+            document = self.index_data.get(file_path)
+        return copy.deepcopy(document)
 
     def update_document_slides(self, file_path, slides):
         updated = False
@@ -167,6 +317,7 @@ class IndexManager:
                 document["slides"] = copy.deepcopy(slides)
                 document["extraction_version"] = EXTRACTION_VERSION
                 self.index_data[file_path] = document
+                self.generation += 1
                 updated = True
         if updated:
             self.save_index()
@@ -200,124 +351,88 @@ class IndexManager:
 
     def _index_files(self):
         self.set_state("indexing", "Scanning folders...", 0.0, 0)
-        folders = list(dict.fromkeys(os.path.abspath(path) for path in load_config() if isinstance(path, str) and path.strip()))
-        inaccessible = []
-
-        def scan_folder(folder):
-            files = []
-            failures = []
-            if not os.path.isdir(folder):
-                return files, [folder]
-            def scan_error(error):
-                failures.append(error.filename or folder)
-            for root, directories, names in os.walk(folder, onerror=scan_error, followlinks=False):
-                # Windows junctions can form cycles even without symbolic links.
-                directories[:] = [name for name in directories if not os.path.islink(os.path.join(root, name))
-                                  and not getattr(os.path, "isjunction", lambda _: False)(os.path.join(root, name))]
-                for name in names:
-                    if not name.startswith("~$") and name.lower().endswith((".ppt", ".pptx")):
-                        files.append(os.path.join(root, name))
-            return files, failures
-
-        all_files = {}
-        with ThreadPoolExecutor(max_workers=min(2, max(len(folders), 1)), thread_name_prefix="presentation-scan") as executor:
-            for files, failures in executor.map(scan_folder, folders):
-                inaccessible.extend(failures)
-                for path in files:
-                    all_files.setdefault(os.path.normcase(path), path)
-
+        folders = [os.path.abspath(p) for p in load_config() if isinstance(p, str) and p.strip()]
+        files, resolved, inaccessible = _scan_folders(folders)
         with self.lock:
             previous = dict(self.index_data)
-        new_index_data = {}
-        # Preserve cached records from disconnected drives or unreadable folders.
-        for path, document in previous.items():
-            normalized = os.path.normcase(os.path.abspath(path))
-            if any(normalized.startswith(os.path.normcase(os.path.abspath(folder)).rstrip(os.sep) + os.sep)
-                   for folder in inaccessible):
-                new_index_data[path] = document
+            old_targets = self.resolved_paths
 
-        files_to_process = []
-        for file_path in all_files.values():
-            try:
-                mtime = os.path.getmtime(file_path)
-            except OSError:
-                if file_path in previous:
-                    new_index_data[file_path] = previous[file_path]
-                inaccessible.append(file_path)
+        removed = []
+        for path in previous:
+            if path in files:
                 continue
-            existing = previous.get(file_path)
-            legacy_cache = file_path.lower().endswith(".ppt") and existing and (existing.get("slides") or existing.get("content"))
-            if existing and existing.get("mtime") == mtime and (existing.get("extraction_version") == EXTRACTION_VERSION or legacy_cache):
-                # Existing legacy decks may have accurate slides previously
-                # extracted via COM. File carving cannot recreate their order.
-                new_index_data[file_path] = existing
-                continue
-            name = os.path.basename(file_path)
-            title = os.path.splitext(name)[0]
-            new_index_data[file_path] = {
-                "path": file_path, "name": name, "title": title,
-                "norm_title": normalize_text(title), "mtime": 0,
-                "content": "", "norm_content": "", "slides": [],
-                "extraction_version": EXTRACTION_VERSION,
-            }
-            files_to_process.append((file_path, mtime))
+            if inaccessible and _unavailable(path, inaccessible):
+                resolved[path] = old_targets[path]
+            else:
+                removed.append(path)
 
-        replacement = SearchIndex()
-        replacement.build_from_documents(new_index_data)
-        with self.lock:
-            self.index_data = new_index_data
-            self.search_index = replacement
-        persisted = self.save_index()
+        pending = []
+        placeholders = {}
+        for path, mtime in files.items():
+            existing = previous.get(path)
+            if not existing or old_targets.get(path) != resolved[path]:
+                # Make new titles searchable even while their lyrics are being read.
+                placeholders[path] = _title_document(path)
+            elif existing.get("mtime") == mtime:
+                # Preserve accurate slide order from legacy COM-generated caches.
+                legacy = path.lower().endswith(".ppt") and (existing.get("slides") or existing.get("content"))
+                if existing.get("extraction_version") == EXTRACTION_VERSION or legacy:
+                    continue
+            pending.append((path, mtime))
 
-        total_files = len(new_index_data)
-        processed_count = total_files - len(files_to_process)
+        # A first scan or complete folder change has no postings worth keeping.
+        # Prepare that index outside the lock and release all old vocabulary.
+        # With a partial change only edit affected postings in place.
+        if removed or placeholders:
+            if len(removed) == len(previous):
+                replacement = SearchIndex()
+                replacement.build_from_documents(placeholders)
+                with self.lock:
+                    self.search_index = replacement
+                    self.index_data = placeholders
+                    self.resolved_paths = resolved
+                    self.generation += 1
+            else:
+                with self.lock:
+                    for path in removed:
+                        self.search_index.remove_document(path)
+                        del self.index_data[path]
+                    for path, document in placeholders.items():
+                        self.search_index.add_document(path, document)
+                        self.index_data[path] = document
+                    self.resolved_paths = resolved
+                    self.generation += 1
+        total_files = len(resolved)
+        del previous, files, placeholders, old_targets, resolved
+
         failed_files = 0
-
-        def process_file(item):
-            file_path, mtime = item
-            try:
-                if file_path.lower().endswith(".pptx"):
-                    slides_raw = extract_pptx_slides(file_path)
-                else:
-                    # Background indexing must never attach to, open, or quit
-                    # PowerPoint while a live presentation may be running.
-                    carved = extract_ppt_text_carving(file_path)
-                    slides_raw = [part.strip() for part in re.split(r"\n\n+", carved) if part.strip()]
-                first_words = " ".join(" ".join(slide.split()[:5]) for slide in slides_raw)
-                content = "\n".join(slides_raw)
-                if first_words:
-                    content += "\n\n" + first_words
-                name = os.path.basename(file_path)
-                title = os.path.splitext(name)[0]
-                return file_path, {
-                    "path": file_path, "name": name, "title": title,
-                    "norm_title": normalize_text(title), "mtime": mtime if slides_raw else 0,
-                    "content": content, "norm_content": normalize_text(content),
-                    "slides": [{"label": f"Slide {idx + 1}", "text": text} for idx, text in enumerate(slides_raw)],
-                    "extraction_version": EXTRACTION_VERSION,
-                }, bool(slides_raw)
-            except Exception:
-                logger.warning("Could not index %s", file_path, exc_info=True)
-                return file_path, None, False
-
-        # Two file readers leave CPU and memory available for the separate speech
-        # app. Submit bounded batches so a large library cannot fill a work queue.
+        processed = total_files - len(pending)
+        last_update = 0.0
+        # Keep the queue bounded, and do all file I/O outside the search lock.
         with ThreadPoolExecutor(max_workers=min(2, os.cpu_count() or 1), thread_name_prefix="presentation-read") as executor:
-            for offset in range(0, len(files_to_process), 32):
-                for file_path, document, readable in executor.map(process_file, files_to_process[offset:offset + 32]):
-                    if document is not None:
-                        with self.lock:
-                            self.index_data[file_path] = document
-                            self.search_index.add_document(file_path, document)
-                    if not readable:
+            for offset in range(0, len(pending), 8):
+                for path, document in executor.map(_read_document, pending[offset:offset + 8]):
+                    if document is None:
                         failed_files += 1
-                    processed_count += 1
-                    progress = processed_count / max(total_files, 1)
-                    self.set_state("indexing", f"Indexing: {processed_count}/{total_files} files ({int(progress * 100)}%)", progress, total_files)
-                    if processed_count % 200 == 0:
-                        persisted = self.save_index()
+                    else:
+                        with self.lock:
+                            self.search_index.add_document(path, document)
+                            self.index_data[path] = document
+                            self.generation += 1
+                    processed += 1
+                    now = time.monotonic()
+                    if processed == total_files or now - last_update >= 0.1:
+                        # Keep progress traffic from evicting live slide events.
+                        progress = processed / total_files
+                        self.set_state("indexing", f"Indexing: {processed}/{total_files} files ({int(progress * 100)}%)",
+                                       progress, total_files)
+                        last_update = now
 
-        persisted = self.save_index()
+        # A single atomic save avoids quadratic writes. Failed writes are retried
+        # on the next scan even if all the presentation files are unchanged.
+        with self.lock:
+            clean = self._persisted_generation == self.generation
+        persisted = (clean and os.path.isfile(INDEX_FILE)) or self.save_index()
         notes = []
         if inaccessible:
             notes.append(f"{len(inaccessible)} unavailable folders/files; cached entries retained")
@@ -384,18 +499,41 @@ def extract_pptx_slides(file_path):
         return []
 
 
+_LEGACY_TEXT = re.compile(rb'(?:[\x20-\x7e\xa0-\xff]\x00|[\x00-\xff][\x01-\x04]){4,4096}')
+
+
+def _legacy_runs(source, remaining):
+    """Stream binary text matches, including runs across read boundaries."""
+    data = b""
+    while remaining:
+        block = source.read(min(remaining, 256 * 1024))
+        if not block:
+            break
+        remaining -= len(block)
+        data += block
+        # A run can span 4,096 UTF-16 units. Don't accept a potentially
+        # truncated match until all its possible bytes have been read.
+        boundary = len(data) - 8192
+        consumed = max(0, boundary)
+        for match in _LEGACY_TEXT.finditer(data):
+            if match.start() >= boundary:
+                break
+            yield match.group()
+            consumed = max(consumed, match.end())
+        data = data[consumed:]
+    for match in _LEGACY_TEXT.finditer(data):
+        yield match.group()
+
+
 def extract_ppt_text_carving(file_path):
     """Binary UTF-16LE carving for legacy .ppt files."""
     try:
         # Embedded media can make a legacy deck enormous. Bound memory use
         # during background search indexing while retaining title-only results.
         max_bytes = 64 * 1024 * 1024
-        with open(file_path, 'rb') as f:
-            data = f.read(max_bytes)
         if os.path.getsize(file_path) > max_bytes:
             logger.warning('Legacy text scan limited to the first 64 MiB: %s', file_path)
 
-        pattern = rb'((?:[\x20-\x7e\xa0-\xff]\x00|[\x00-\xff][\x01-\x04]){4,4096})'
         extracted_lines = []
         seen_lines = set()
 
@@ -409,9 +547,9 @@ def extract_ppt_text_carving(file_path):
             'fourth level', 'fifth level', 'slide master', 'title master'
         }
 
-        for m in re.finditer(pattern, data):
-            try:
-                s = m.group(1).decode('utf-16-le').strip()
+        with open(file_path, 'rb') as source:
+            for run in _legacy_runs(source, max_bytes):
+                s = run.decode('utf-16-le').strip()
                 s = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', '', s).strip()
                 if len(s) < 4:
                     continue
@@ -423,8 +561,6 @@ def extract_ppt_text_carving(file_path):
                 if s not in seen_lines:
                     seen_lines.add(s)
                     extracted_lines.append(s)
-            except Exception:
-                pass
 
         return "\n".join(extracted_lines)
     except Exception:

@@ -5,13 +5,31 @@
     'PPT Finder Pro - Căutare Avansată & Proiecție': 'PPT Finder Pro - Advanced Search & Projection',
     'Ecran Proiecție - PPT Finder': 'Projector Screen - PPT Finder',
     'Telecomandă PPT - Remote Control': 'PPT Remote Control',
-    'Voce · aplicație separată': 'Voice · separate app',
+    'Voce': 'Voice',
     'Temă sistem': 'System theme',
     'Mod întunecat': 'Dark mode',
     'Mod luminos': 'Light mode',
     'Telecomandă': 'Remote',
     'Ecran proiecție': 'Projector screen',
     'Setări Foldere': 'Folder settings',
+    'Setări': 'Settings',
+    'Actualizări PPT Finder': 'PPT Finder updates',
+    'Verifică actualizările la pornire': 'Check for updates at startup',
+    'Verifică acum': 'Check now',
+    'Actualizare disponibilă': 'Update available',
+    'După descărcare, închide PPT Finder și rulează programul de instalare.': 'After the download, close PPT Finder and run the installer.',
+    'Actualizează': 'Update',
+    'Ignoră': 'Ignore',
+    'Ignoră până la următoarea pornire': 'Ignore until the next launch',
+    'Nu mă mai întreba': 'Never ask again',
+    'Poți reactiva verificările din Setări': 'You can turn checks back on in Settings',
+    'Se caută actualizări…': 'Checking for updates…',
+    'Verificări dezactivate.': 'Update checks are off.',
+    'Verificări activate.': 'Update checks are on.',
+    'Ai cea mai recentă versiune.': 'You have the latest version.',
+    'Actualizare ignorată până la următoarea pornire.': 'Update ignored until the next launch.',
+    'Verificarea nu este disponibilă acum.': 'Cannot check for updates right now.',
+    'Nu am putut salva opțiunea. Încearcă din nou.': 'Could not save your preference. Try again.',
     'Indexare în curs...': 'Indexing…',
     'Foldere Configurate pentru Indexare': 'Folders configured for indexing',
     'Adaugă Folder': 'Add folder',
@@ -20,9 +38,11 @@
     'CONSOLA OPERATORULUI': 'OPERATOR CONSOLE',
     'Caută. Pregătește. Proiectează.': 'Search. Prepare. Present.',
     'Deschide PPT/PPTX în aplicația implicită sau proiectează textul în fereastra pentru public.': 'Open PPT/PPTX in the default app or project text in the audience window.',
-    '↑ ↓ selectează rezultatul local · Enter deschide fișierul · căutările funcționează independent': '↑ ↓ selects a local result · Enter opens the file · searches work independently',
+    'Enter pentru căutare · ↑ ↓ pentru selectare · Enter din nou pentru a deschide fișierul selectat': 'Enter to search · ↑ ↓ to select · Enter again to open the selected file',
     'Fișiere Locale PPT / PPTX': 'Local PPT / PPTX files',
-    'Tastați pentru a căuta': 'Type to search',
+    'Caută': 'Search',
+    'Șterge căutarea': 'Clear search',
+    'Introduceți un titlu, vers sau referință.': 'Enter a title, lyric, or reference.',
     'Caută prezentări, cântece și versete': 'Search presentations, songs, and verses',
     'Titlu, vers, #124 sau Ioan 3:16…': 'Title, lyric, #124, or John 3:16…',
     'Căutare Locală Instantă': 'Instant local search',
@@ -30,7 +50,7 @@
     'Cântece Online & Cache Offline': 'Online songs & offline cache',
     'Caută și proiectează cântece din baza de date Resurse Creștine.': 'Search and project songs from the Resurse Creștine database.',
     'Biblia Integrată': 'Integrated Bible',
-    'Căutați referințe (ex: Ioan 3:16, Genesa 1:1-3) sau cuvinte cheie.': 'Search references (for example John 3:16, Genesis 1:1-3) or keywords.',
+    'Scrieți Ioan, Ioan 3, Ioan 3 16 sau cuvinte dintr-un verset.': 'Enter John, John 3, John 3 16, or words from a verse.',
     'Proiecție Activă': 'Active projection',
     'Proiecție web · text extras': 'Web projection · extracted text',
     'Pornește slideshow': 'Start slideshow',
@@ -116,6 +136,7 @@
   const patterns = [
     [/^(\d+) rezultate$/, '$1 results'],
     [/^(\d+) versete$/, '$1 verses'],
+    [/^(\d+)% potrivire$/, '$1% match'],
     [/^(\d+) slide-uri pregătite$/, '$1 slides ready'],
     [/^Slide (\d+) din (\d+)$/, 'Slide $1 of $2'],
     [/^Mod: (.+)$/, 'Mode: $1']
@@ -128,6 +149,7 @@
     return text;
   }
   function translateTextNode(node) {
+    if (node.parentElement?.translate === false) return;
     const value = node.nodeValue || '', trimmed = value.trim();
     if (!trimmed) return;
     const translated = t(trimmed);

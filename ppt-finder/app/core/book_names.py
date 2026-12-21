@@ -1,0 +1,101 @@
+"""Book names shared by the Romanian and English Bible editions."""
+
+# USFM (USFX) code, OSIS ID, then alternate titles. Match on the edition's
+# code because the included books and their order vary between translations.
+_BOOKS = (
+    ('GEN', 'Gen', 'Genesis', 'Geneza', 'Facerea'),
+    ('EXO', 'Exod', 'Exodus', 'Exodul', 'Ieșirea'),
+    ('LEV', 'Lev', 'Leviticus', 'Leviticul', 'Levitic'),
+    ('NUM', 'Num', 'Numbers', 'Numeri'),
+    ('DEU', 'Deut', 'Deuteronomy', 'Deuteronomul', 'Deuteronom'),
+    ('JOS', 'Josh', 'Joshua', 'Iosua'),
+    ('JDG', 'Judg', 'Judges', 'Judecători', 'Judecătorii'),
+    ('RUT', 'Ruth', 'Rut'),
+    ('1SA', '1Sam', '1 Samuel'),
+    ('2SA', '2Sam', '2 Samuel'),
+    ('1KI', '1Kgs', '1 Kings', '1 Împărați'),
+    ('2KI', '2Kgs', '2 Kings', '2 Împărați'),
+    ('1CH', '1Chr', '1 Chronicles', '1 Cronici'),
+    ('2CH', '2Chr', '2 Chronicles', '2 Cronici'),
+    ('EZR', 'Ezra'),
+    ('NEH', 'Neh', 'Nehemiah', 'Neemia'),
+    ('EST', 'Esth', 'Esther', 'Estera'),
+    ('JOB', 'Job', 'Iov'),
+    ('PSA', 'Ps', 'Psalm', 'Psalms', 'Psalmul', 'Psalmi', 'Psalmii',
+     'Psalmilor', 'Cartea Psalmilor', 'Psaltirea'),
+    ('PRO', 'Prov', 'Proverbs', 'Proverbe', 'Proverbele'),
+    ('ECC', 'Eccl', 'Ecclesiastes', 'Eclesiastul', 'Eclesiast'),
+    ('SNG', 'Song', 'Song of Solomon', 'Song of Songs', 'Cântarea cântărilor'),
+    ('ISA', 'Isa', 'Isaiah', 'Isaia'),
+    ('JER', 'Jer', 'Jeremiah', 'Ieremia'),
+    ('LAM', 'Lam', 'Lamentations', 'Plângerile lui Ieremia', 'Plângerile', 'Plângeri'),
+    ('EZK', 'Ezek', 'Ezekiel', 'Ezechiel'),
+    ('DAN', 'Dan', 'Daniel'),
+    ('HOS', 'Hos', 'Hosea', 'Osea'),
+    ('JOL', 'Joel', 'Ioel'),
+    ('AMO', 'Amos'),
+    ('OBA', 'Obad', 'Obadiah', 'Obadia'),
+    ('JON', 'Jonah', 'Iona'),
+    ('MIC', 'Mic', 'Micah', 'Mica'),
+    ('NAM', 'Nah', 'Nahum', 'Naum'),
+    ('HAB', 'Hab', 'Habakkuk', 'Habacuc'),
+    ('ZEP', 'Zeph', 'Zephaniah', 'Țefania'),
+    ('HAG', 'Hag', 'Haggai', 'Hagai'),
+    ('ZEC', 'Zech', 'Zechariah', 'Zaharia'),
+    ('MAL', 'Mal', 'Malachi', 'Maleahi'),
+    ('MAT', 'Matt', 'Matthew', 'Matei', 'Mt', 'Evanghelia după Matei'),
+    ('MRK', 'Mark', 'Marcu', 'Mc', 'Mk', 'Evanghelia după Marcu'),
+    ('LUK', 'Luke', 'Luca', 'Lc', 'Lk', 'Evanghelia după Luca'),
+    ('JHN', 'John', 'Ioan', 'Io', 'Jn', 'Evanghelia după Ioan'),
+    ('ACT', 'Acts', 'Acts of the Apostles', 'Faptele apostolilor', 'Faptele', 'Fapte'),
+    ('ROM', 'Rom', 'Romans', 'Romani'),
+    ('1CO', '1Cor', '1 Corinthians', '1 Corinteni'),
+    ('2CO', '2Cor', '2 Corinthians', '2 Corinteni'),
+    ('GAL', 'Gal', 'Galatians', 'Galateni'),
+    ('EPH', 'Eph', 'Ephesians', 'Efeseni'),
+    ('PHP', 'Phil', 'Philippians', 'Filipeni'),
+    ('COL', 'Col', 'Colossians', 'Coloseni'),
+    ('1TH', '1Thess', '1 Thessalonians', '1 Tesaloniceni'),
+    ('2TH', '2Thess', '2 Thessalonians', '2 Tesaloniceni'),
+    ('1TI', '1Tim', '1 Timothy', '1 Timotei'),
+    ('2TI', '2Tim', '2 Timothy', '2 Timotei'),
+    ('TIT', 'Titus', 'Tit'),
+    ('PHM', 'Phlm', 'Philemon', 'Filimon'),
+    ('HEB', 'Heb', 'Hebrews', 'Evrei'),
+    ('JAS', 'Jas', 'James', 'Iacov'),
+    ('1PE', '1Pet', '1 Peter', '1 Petru'),
+    ('2PE', '2Pet', '2 Peter', '2 Petru'),
+    ('1JN', '1John', '1 John', '1 Ioan'),
+    ('2JN', '2John', '2 John', '2 Ioan'),
+    ('3JN', '3John', '3 John', '3 Ioan'),
+    ('JUD', 'Jude', 'Iuda'),
+    ('REV', 'Rev', 'Revelation', 'Apocalipsa', 'Apocalipsa lui Ioan'),
+    ('TOB', 'Tob', 'Tobit'),
+    ('JDT', 'Jdt', 'Judith'),
+    ('ESG', 'EsthGr', 'Esther (Greek)'),
+    ('WIS', 'Wis', 'Wisdom', 'Wisdom of Solomon'),
+    ('SIR', 'Sir', 'Sirach'),
+    ('BAR', 'Bar', 'Baruch'),
+    ('LJE', 'EpJer', 'Letter of Jeremiah'),
+    ('S3Y', 'PrAzar', 'Azariah', 'Prayer of Azariah'),
+    ('SUS', 'Sus', 'Susanna'),
+    ('BEL', 'Bel', 'Bel and the Dragon'),
+    ('1MA', '1Macc', '1 Maccabees'),
+    ('2MA', '2Macc', '2 Maccabees'),
+    ('1ES', '1Esd', '1 Esdras'),
+    ('MAN', 'PrMan', 'Manasseh', 'Prayer of Manasseh'),
+    ('2ES', '2Esd', '2 Esdras'),
+)
+
+_BY_CODE = {code.casefold(): row for row in _BOOKS for code in row[:2]}
+
+
+def book_aliases(book: str, book_id: str, lang: str) -> set[str]:
+    """Keep local titles and IDs intact, adding known names for the same book."""
+    # The Darby and Douay-Rheims files repeat 1Chr for both Chronicles books.
+    if book == '2 Chronicles' and book_id == '1Chr':
+        book_id = '2Chr'
+    aliases = {name for name in (book, book_id) if name}
+    if aliases and (lang in ('ron', 'eng') or book == book_id):
+        aliases.update(_BY_CODE.get((book_id or book).casefold(), ()))
+    return aliases

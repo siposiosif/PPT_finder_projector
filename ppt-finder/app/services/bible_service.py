@@ -3,9 +3,13 @@ import re
 import html
 import logging
 import threading
+import sys
 from collections import defaultdict
+from app.core.resources import embedded_zip
 from app.core.config import BIBLE_DIR, DEFAULT_BIBLE_FILE
-from app.core.search_engine import normalize_text
+from app.core.bible_references import matching_books, normalize_book, parse_reference
+from app.core.book_names import book_aliases
+from app.core.verse_search import VerseSearch, normalize_verse as normalize_text
 
 logger = logging.getLogger(__name__)
 
@@ -13,25 +17,30 @@ logger = logging.getLogger(__name__)
 class BibleVersion:
     """Represents a single parsed and indexed Bible translation."""
 
-    def __init__(self, file_path, name, lang):
+    def __init__(self, file_path, name, lang, embedded=False):
         self.file_path = file_path
+        self.embedded = embedded
         self.name = name
         self.lang = lang
         self.verses = []
-        self.ref_map = {}               # (norm_book, chapter_str, verse_int) -> verse_dict
-        self.word_index = defaultdict(set)  # norm_word -> set of verse indices
+        self._aliases = {}
+        self._numeric_titles = []
+        self._chapters = defaultdict(list)
+        self._first_chapter = {}
+        self._search = None
         self.books = []
         self.loaded = False
 
     def load(self):
         if self.loaded:
             return True
-        if not os.path.exists(self.file_path):
-            return False
-
         try:
-            with open(self.file_path, 'r', encoding='utf-8', errors='ignore') as f:
-                content = f.read()
+            if self.embedded:
+                with embedded_zip("bibles.zip") as archive:
+                    content = archive.read(self.file_path).decode("utf-8", errors="ignore")
+            else:
+                with open(self.file_path, 'r', encoding='utf-8', errors='ignore') as f:
+                    content = f.read()
 
             verses = []
             if self.file_path.endswith('.usfx.xml'):
@@ -44,31 +53,33 @@ class BibleVersion:
                 verses = self._parse_usfx(content)
 
             self.verses = verses
-            self.ref_map.clear()
-            self.word_index.clear()
-            seen_books = []
-
-            for idx, v in enumerate(self.verses):
-                b_name = v['book']
-                if b_name not in seen_books:
-                    seen_books.append(b_name)
-                
-                norm_b = normalize_text(b_name)
-                norm_b_id = normalize_text(v.get('book_id', ''))
+            self._aliases.clear()
+            self._chapters.clear()
+            self._first_chapter.clear()
+            for v in verses:
+                book = v['book']
+                if book not in self._aliases:
+                    titles = book_aliases(book, v.get('book_id', ''), self.lang)
+                    self._aliases[book] = {normalize_book(title) for title in titles} - {''}
                 try:
-                    c_int = int(v['chapter'])
-                    v_int = int(v['verse'])
-                    self.ref_map[(norm_b, c_int, v_int)] = v
-                    if norm_b_id:
-                        self.ref_map[(norm_b_id, c_int, v_int)] = v
+                    chapter = int(v['chapter'])
+                    # A combined verse (for example 15-16) occupies one slide.
+                    number = int(v['verse'].split('-', 1)[0])
                 except ValueError:
-                    pass
+                    continue
+                self._chapters[book, chapter].append((number, v))
+                self._first_chapter.setdefault(book, chapter)
+            for chapter in self._chapters.values():
+                chapter.sort(key=lambda entry: entry[0])
 
-                for w in v['norm_text'].split():
-                    if len(w) > 2:
-                        self.word_index[w].add(idx)
-
-            self.books = seen_books
+            self.books = list(self._aliases)
+            # Only the actual title can consume a trailing number. For example
+            # the PS2 code for Psalm 151 must not take over a search for Ps 2.
+            self._numeric_titles = sorted(
+                (normalize_book(book) for book in self.books if re.search(r'\D\d', book)),
+                key=len, reverse=True,
+            )
+            self._search = VerseSearch(verses)
             self.loaded = True
             logger.info(f"Loaded Bible '{self.name}': {len(self.verses)} verses, {len(self.books)} books.")
             return True
@@ -78,11 +89,16 @@ class BibleVersion:
 
     def _parse_usfx(self, xml):
         verses = []
-        book_pattern = re.compile(r'<book id="([^"]+)"[^>]*>.*?<h>(.*?)</h>(.*?)(?=<book id=|</usfx>)', re.DOTALL)
-        event_pattern = re.compile(r'<c id="([^"]+)"\s*/>|<v id="([^"]+)"\s*/>')
+        book_pattern = re.compile(
+            r'<book id="([^"]+)"[^>]*>(.*?)(?=</book\s*>|<book id=|</usfx\s*>|\Z)', re.DOTALL
+        )
+        event_pattern = re.compile(r'<c id="([^"]+)"[^>]*/>|<v id="([^"]+)"[^>]*/>')
 
         for book_match in book_pattern.finditer(xml):
-            book_id, book_name, body = book_match.groups()
+            book_id, body = book_match.groups()
+            header = (re.search(r'<h>(.*?)</h>', body, re.DOTALL)
+                      or re.search(r'<p sfm="mt"[^>]*>(.*?)</p>', body, re.DOTALL))
+            book_name = header[1] if header else book_id
             book_name = html.unescape(re.sub(r'<[^>]+>', '', book_name)).strip()
             chapter = None
             events = list(event_pattern.finditer(body))
@@ -94,7 +110,12 @@ class BibleVersion:
                 if not verse_id or not chapter:
                     continue
                 next_start = events[index + 1].start() if index + 1 < len(events) else len(body)
-                text = html.unescape(re.sub(r'<[^>]+>', ' ', body[event.end():next_start]))
+                # Some USFX editions add cross-references, notes and section
+                # headings after a verse. Only index and project the verse.
+                body_text = body[event.end():next_start].partition('<ve')[0]
+                body_text = re.sub(r'<(f|x)\b[^>]*>.*?</\1>', '', body_text, flags=re.DOTALL)
+                body_text = re.sub(r'</?w\b[^>]*>', '', body_text)
+                text = html.unescape(re.sub(r'<[^>]+>', ' ', body_text))
                 text = ' '.join(text.split())
                 if text:
                     verses.append({
@@ -109,49 +130,87 @@ class BibleVersion:
         return verses
 
     def _parse_osis(self, xml):
-        verses = []
-        verse_pattern = re.compile(r'<verse osisID="([^"]+)"[^>]*>(.*?)</verse>', re.DOTALL)
-        for m in verse_pattern.finditer(xml):
-            osis_id, body = m.groups()
-            text = html.unescape(re.sub(r'<[^>]+>', ' ', body))
-            text = ' '.join(text.split())
-            if not text:
-                continue
+        from xml.etree import ElementTree
 
-            parts = osis_id.split('.')
-            if len(parts) >= 3:
-                book_id = parts[0]
-                chapter = parts[1]
-                verse = parts[2]
+        # A verse may be a container, or two empty sID/eID milestones.
+        # Milestones can span multiple paragraphs, even in the same chapter.
+        verses = []
+        reference = None
+        chunks = []
+
+        def finish():
+            nonlocal reference
+            text = ' '.join(''.join(chunks).split())
+            if reference and text:
+                book_id, chapter, verse = reference.groups()
                 verses.append({
                     'book': book_id,
                     'book_id': book_id,
-                    'chapter': str(chapter),
-                    'verse': str(verse),
+                    'chapter': chapter,
+                    'verse': verse,
                     'text': text,
                     'norm_text': normalize_text(text),
                     'ref': f"{book_id} {chapter}:{verse}"
                 })
+            reference = None
+            chunks.clear()
+
+        def visit(node):
+            nonlocal reference
+            tag = node.tag.rsplit('}', 1)[-1]
+            if tag in ('note', 'title'):
+                return
+            if tag == 'verse':
+                if 'eID' in node.attrib:
+                    finish()
+                    return
+                # Use the first numeric verse for combined or split identifiers.
+                reference = re.match(r'([^.\s]+)\.(\d+)\.(\d+)', node.get('osisID', ''))
+                chunks.clear()
+                if 'sID' in node.attrib:
+                    return
+            if reference:
+                if tag in ('lb', 'p', 'l'):
+                    chunks.append(' ')
+                chunks.append(node.text or '')
+            for child in node:
+                visit(child)
+                if reference:
+                    chunks.append(child.tail or '')
+            if tag == 'verse':
+                finish()
+
+        visit(ElementTree.fromstring(xml))
         return verses
 
     def _parse_zefania(self, xml):
-        verses = []
-        book_pattern = re.compile(r'<BIBLEBOOK\s+bname="([^"]+)"[^>]*>(.*?)</BIBLEBOOK>', re.DOTALL | re.IGNORECASE)
-        chap_pattern = re.compile(r'<CHAPTER\s+cnumber="([^"]+)"[^>]*>(.*?)</CHAPTER>', re.DOTALL | re.IGNORECASE)
-        verse_pattern = re.compile(r'<VERS\s+vnumber="([^"]+)"[^>]*>(.*?)</VERS>', re.DOTALL | re.IGNORECASE)
+        from xml.etree import ElementTree
 
-        for b_match in book_pattern.finditer(xml):
-            b_name, b_body = b_match.groups()
-            for c_match in chap_pattern.finditer(b_body):
-                c_num, c_body = c_match.groups()
-                for v_match in verse_pattern.finditer(c_body):
-                    v_num, v_text = v_match.groups()
-                    text = html.unescape(re.sub(r'<[^>]+>', ' ', v_text))
-                    text = ' '.join(text.split())
+        verses = []
+        root = ElementTree.fromstring(xml)
+        for node in root.iter():
+            node.tag = node.tag.rsplit('}', 1)[-1].upper()
+            if node.tag == 'NOTE':
+                tail = node.tail
+                node.clear()
+                node.tail = tail
+        for book in root.iter('BIBLEBOOK'):
+            b_name = book.get('bname')
+            if not b_name:
+                continue
+            for chapter in book.findall('CHAPTER'):
+                c_num = chapter.get('cnumber')
+                if not c_num:
+                    continue
+                for verse in chapter.findall('VERS'):
+                    v_num = verse.get('vnumber')
+                    if not v_num:
+                        continue
+                    text = ' '.join(''.join(verse.itertext()).split())
                     if text:
                         verses.append({
                             'book': b_name,
-                            'book_id': b_name,
+                            'book_id': book.get('bsname') or b_name,
                             'chapter': str(c_num),
                             'verse': str(v_num),
                             'text': text,
@@ -160,95 +219,59 @@ class BibleVersion:
                         })
         return verses
 
+    def reference_verses(self, query, limit=12, *, spoken=False):
+        """Return None for prose and an empty list for an invalid reference."""
+        if limit <= 0 or not self.load():
+            return []
+        reference = parse_reference(query, self._numeric_titles)
+        if not reference:
+            return None
+        books = matching_books(self._aliases, reference, spoken=spoken)
+        if not books:
+            # A longer transcript can end with "din Ioan 3:16". Let the
+            # contextual voice detector examine it as a sentence.
+            if spoken or not any(c.isdigit() for c in query):
+                return None
+            return [] if reference.chapter is not None else None
+        if reference.chapter == 0 or reference.first == 0 or (
+                reference.first is not None and reference.last < reference.first):
+            return []
+        if (reference.chapter is None and books[0][1] < 88
+                and reference.title in self._search.postings):
+            # Don't replace an actual word like "lume" with a guess like "Luke".
+            return None
+        results = []
+        for book, score in books:
+            # A missing verse in an exact book must not redirect to a sibling.
+            if not results and books[0][1] == 100 and score < 100:
+                break
+            chapter = reference.chapter or self._first_chapter.get(book)
+            for number, verse in self._chapters.get((book, chapter), ()):
+                if reference.first is None or reference.first <= number <= reference.last:
+                    results.append(dict(verse, score=score))
+                    if len(results) == limit:
+                        return results
+                    if reference.first is None:
+                        break
+        return results
+
     def find_verses(self, query, limit=12):
         query = (query or '').strip()
-        if not query or not self.load():
+        if not query or limit <= 0 or not self.load():
             return []
-
-        # 1. Check direct reference format (e.g. 'Ioan 3:16', '1 Corinteni 13:4-8', 'Gen 1:1')
-        ref_match = re.match(r'^(.+?)\s+(\d+)\s*[:.,]\s*(\d+)(?:\s*-\s*(\d+))?$', query)
-        if ref_match:
-            book_query, chapter_str, first_verse_str, last_verse_str = ref_match.groups()
-            c_num = int(chapter_str)
-            first_v = int(first_verse_str)
-            last_v = int(last_verse_str) if last_verse_str else first_v
-            norm_b = normalize_text(book_query)
-
-            # Match exact book or partial book name
-            matched_verses = []
-            for (bk, ch, vr), verse_obj in self.ref_map.items():
-                if ch == c_num and first_v <= vr <= last_v:
-                    if bk == norm_b or bk.startswith(norm_b) or norm_b in bk:
-                        if verse_obj not in matched_verses:
-                            matched_verses.append(verse_obj)
-
-            if matched_verses:
-                matched_verses.sort(key=lambda x: (int(x['chapter']), int(x['verse'])))
-                return matched_verses[:limit]
-
-        # 2. Fast inverted index text search
-        words = [w for w in normalize_text(query).split() if len(w) > 2]
-        if not words:
-            return []
-
-        # Find verse candidates that have matches
-        candidate_indices = set()
-        for w in words:
-            if w in self.word_index:
-                candidate_indices.update(self.word_index[w])
-            else:
-                # Prefix matching
-                for iw, indices in self.word_index.items():
-                    if iw.startswith(w) or w in iw:
-                        candidate_indices.update(indices)
-
-        scored = []
-        norm_q = normalize_text(query)
-        for idx in candidate_indices:
-            verse = self.verses[idx]
-            matches = sum(1 for w in words if w in verse['norm_text'])
-            if matches:
-                score = matches * 100
-                if norm_q in verse['norm_text']:
-                    score += 200
-                scored.append((score, verse))
-
-        scored.sort(key=lambda item: -item[0])
-        return [verse for _, verse in scored[:limit]]
+        matches = self.reference_verses(query, limit)
+        return self._search.search(query, limit) if matches is None else matches
 
     def chapter_for_reference(self, reference):
         """Return the selected verse's full chapter and its zero-based position."""
-        reference = (reference or '').strip()
-        if not reference or not self.load():
-            return [], 0
-        match = re.match(r'^(.+?)\s+(\d+)\s*[:.,]\s*(\d+)', reference)
-        if not match:
-            return [], 0
-        book_query, chapter_text, verse_text = match.groups()
-        chapter_number = int(chapter_text)
-        verse_number = int(verse_text)
-        normalized_book = normalize_text(book_query)
-
-        selected = None
-        for (book_key, chapter, verse), verse_obj in self.ref_map.items():
-            if chapter == chapter_number and verse == verse_number:
-                if book_key == normalized_book or book_key.startswith(normalized_book) or normalized_book in book_key:
-                    selected = verse_obj
-                    break
-        if not selected:
-            return [], 0
-
-        chapter_verses = [
-            verse for verse in self.verses
-            if verse['book'] == selected['book'] and int(verse['chapter']) == chapter_number
-        ]
-        chapter_verses.sort(key=lambda verse: int(verse['verse']))
-        selected_index = next(
-            (index for index, verse in enumerate(chapter_verses)
-             if int(verse['verse']) == verse_number),
-            0,
-        )
-        return chapter_verses, selected_index
+        matches = self.reference_verses(reference, limit=1)
+        if matches:
+            selected = matches[0]
+            entries = self._chapters[selected['book'], int(selected['chapter'])]
+            for idx, (_, verse) in enumerate(entries):
+                if verse['ref'] == selected['ref']:
+                    return [verse for _, verse in entries], idx
+        return [], 0
 
 
 class BibleService:
@@ -262,8 +285,10 @@ class BibleService:
 
     def _discover_versions(self):
         """Scan open-bibles-master folder for available versions."""
-        if not os.path.exists(BIBLE_DIR):
-            return
+        bundled = []
+        if getattr(sys, 'frozen', False):
+            with embedded_zip("bibles.zip") as archive:
+                bundled = archive.namelist()
 
         friendly_names = {
             'ron-rccv': 'Română (Cornilescu RCCV)',
@@ -279,12 +304,15 @@ class BibleService:
             'ukr': 'Українська'
         }
 
-        for file_name in os.listdir(BIBLE_DIR):
+        # A local translation with the same key overrides its embedded version.
+        local = os.listdir(BIBLE_DIR) if os.path.isdir(BIBLE_DIR) else []
+        for file_name in bundled + local:
             if file_name.endswith('.xml'):
                 key = file_name.split('.')[0]
                 name = friendly_names.get(key, key.replace('-', ' ').title())
-                file_path = os.path.join(BIBLE_DIR, file_name)
-                self.versions[key] = BibleVersion(file_path, name, key[:3])
+                embedded = file_name not in local
+                file_path = file_name if embedded else os.path.join(BIBLE_DIR, file_name)
+                self.versions[key] = BibleVersion(file_path, name, key[:3], embedded=embedded)
 
         if 'ron-rccv' not in self.versions and os.path.exists(DEFAULT_BIBLE_FILE):
             self.versions['ron-rccv'] = BibleVersion(DEFAULT_BIBLE_FILE, 'Română (Cornilescu RCCV)', 'ron')

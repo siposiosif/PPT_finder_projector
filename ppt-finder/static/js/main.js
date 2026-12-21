@@ -9,8 +9,9 @@
     voiceUrl: page.voiceUrl || '',
     comEnabled: page.comEnabled === 'true'
   };
-  let slides = [], activeSlide = 0, searchTimer, selectedResultIndex = -1;
-  let searchGeneration = 0, searchController = null, projectionBusy = false;
+  let slides = [], activeSlide = 0, projectionBusy = false;
+  let submittedQuery = '', selectedResultIndex = -1;
+  const searchRequests = new Map();
   let currentMode = 'none', lastRevision = -1, streamGeneration = 0, statusPending = false, slidesSignature = '';
   const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
   function savedTheme() { try { return localStorage.getItem('ppt-finder-theme'); } catch (_) { return null; } }
@@ -95,22 +96,49 @@
     const items = Array.isArray(data) ? data : data?.results;
     if (!Array.isArray(items)) throw new Error('Formatul rezultatelor nu este valid.'); return items;
   }
+  function localHeading(item) {
+    const heading = document.createElement('div'); heading.className = 'result-heading';
+    const title = document.createElement('h3'); title.textContent = item.title || item.name || 'Prezentare';
+    heading.append(title);
+
+    const path = item.path || '';
+    const parts = path.split(/[\\/]+/);
+    const folder = parts.at(-2);
+    if (!folder) return heading;
+
+    const badge = document.createElement('span');
+    badge.className = 'result-folder';
+    badge.translate = false;
+    badge.textContent = folder;
+    badge.title = path;
+    // The same song library can exist on more than one drive.
+    if (parts.length > 2 && /^[a-z]:$/i.test(parts[0])) badge.dataset.drive = parts[0];
+    // Keep the color stable when the search order or file name changes.
+    const directory = parts.slice(0, -1).join('/').toLowerCase();
+    let hue = 0;
+    for (const ch of directory) hue = (31 * hue + ch.charCodeAt(0)) % 360;
+    badge.style.setProperty('--folder-hue', hue);
+    heading.append(badge);
+    return heading;
+  }
   function renderLocal(items) {
-    const root = $('local-results-list'); root.replaceChildren(); $('local-count').textContent = `${items.length} rezultate`;
+    const root = $('local-results-list'); $('local-count').textContent = `${items.length} rezultate`;
     selectedResultIndex = items.length ? 0 : -1;
-    if (!items.length) return root.append(empty('💻', 'Niciun rezultat local', 'Încercați alt titlu sau vers.'));
-    items.forEach(item => {
+    if (!items.length) return root.replaceChildren(empty('💻', 'Niciun rezultat local', 'Încercați alt titlu sau vers.'));
+    const cards = items.map(item => {
       const c = document.createElement('article'); c.className = 'card';
-      const h = document.createElement('h3'); h.textContent = item.title || item.name || 'Prezentare';
       const p = document.createElement('p'); renderSnippet(p, item.snippet);
       const path = document.createElement('small'); path.className = 'result-path'; path.textContent = item.path || '';
+      path.title = path.textContent;
       const a = document.createElement('div'); a.className = 'card-actions';
       const open = button('Deschide', () => openLocal(item)); open.classList.add('open-result');
       open.title = 'Deschide fișierul în aplicația implicită a computerului';
       a.append(open, button('Proiectează text', () => loadLocal(item)), button('Arată fișierul', () => request('/api/reveal?path=' + encodeURIComponent(item.path))));
-      if (settings.comEnabled) a.append(button('PowerPoint COM', () => openLocal(item, 'powerpoint')));
-      c.append(h, p, path, a); root.append(c);
-    }); updateSelectedLocalResult();
+      if (settings.comEnabled) a.append(button('PowerPoint COM', () => withProjectionLock(() => openLocal(item, 'powerpoint'))));
+      c.append(localHeading(item), p, path, a); return c;
+    });
+    root.replaceChildren(...cards);
+    updateSelectedLocalResult();
   }
   function renderWeb(items) {
     const root = $('web-results-list'); root.replaceChildren(); $('web-count').textContent = `${items.length} rezultate`;
@@ -127,37 +155,77 @@
     if (!items.length) return root.append(empty('📖', 'Niciun verset', 'Introduceți o referință sau un cuvânt cheie.'));
     items.forEach(item => {
       const c = document.createElement('article'); c.className = 'card';
-      const h = document.createElement('h3'); h.textContent = item.ref || item.label || 'Verset';
-      const p = document.createElement('p'); p.textContent = item.text || '';
-      c.append(h, p, button('Proiectează text', () => loadBible(item))); root.append(c);
+      const heading = document.createElement('div'); heading.className = 'result-heading';
+      const h = document.createElement('h3'); h.translate = false; h.textContent = item.ref || item.label || 'Verset';
+      heading.append(h);
+      if (Number.isInteger(item.score) && item.score >= 0 && item.score <= 100) {
+        const score = document.createElement('span'); score.className = 'bible-score';
+        score.textContent = `${item.score}% potrivire`;
+        heading.append(score);
+      }
+      const p = document.createElement('p'); p.translate = false; p.textContent = item.text || '';
+      c.append(heading, p, button('Proiectează text', () => loadBible(item))); root.append(c);
     });
   }
-  function cancelSearch() { clearTimeout(searchTimer); searchGeneration++; searchController?.abort(); searchController = null; }
-  async function performSearch() {
-    cancelSearch(); const query = $('search-input').value.trim();
-    if (!query) { clearSearch(); return; }
-    const generation = searchGeneration; searchController = new AbortController();
-    const signal = searchController.signal, q = encodeURIComponent(query), version = encodeURIComponent($('bible-version-select').value);
-    selectedResultIndex = -1;
-    const sources = [['local', '/api/search?q=' + q, renderLocal, 12000], ['web', '/api/search/web?q=' + q, renderWeb, 18000], ['bible', '/api/bible/search?q=' + q + '&version=' + version, renderBible, 12000]];
-    await Promise.allSettled(sources.map(async ([source, url, render, timeout]) => {
-      const root = $(source + '-results-list'); root.replaceChildren(empty('⌕', 'Căutare în curs…', query));
-      root.setAttribute('aria-busy', 'true'); $(source + '-count').textContent = 'Caută…';
-      try { const data = await request(url, {signal, timeout}); if (generation === searchGeneration) render(resultArray(data)); }
-      catch (error) {
-        if (generation !== searchGeneration || error.name === 'AbortError') return;
-        $(source + '-count').textContent = 'Indisponibil';
-        root.replaceChildren(empty('!', 'Căutarea nu a reușit', error.message), button('Reîncearcă', performSearch));
-      } finally { if (generation === searchGeneration) root.setAttribute('aria-busy', 'false'); }
-    }));
+  const sources = {
+    local: {url: '/api/search', render: renderLocal, timeout: 12000},
+    bible: {url: '/api/bible/search', render: renderBible, timeout: 12000},
+    web: {url: '/api/search/web', render: renderWeb, timeout: 18000}
+  };
+  async function searchSource(source, waitForLocal) {
+    searchRequests.get(source)?.abort();
+    const controller = new AbortController(), {signal} = controller;
+    searchRequests.set(source, controller);
+    const {url, render, timeout} = sources[source];
+    const params = new URLSearchParams({q: submittedQuery});
+    if (source === 'bible') params.set('version', $('bible-version-select').value);
+    const root = $(source + '-results-list'), count = $(source + '-count');
+    root.replaceChildren(empty('⌕', 'Căutare în curs…', submittedQuery));
+    root.setAttribute('aria-busy', 'true'); count.textContent = 'Caută…';
+    try {
+      if (waitForLocal) await waitForLocal;
+      if (signal.aborted) return;
+      const data = await request(url + '?' + params, {signal, timeout});
+      if (!signal.aborted) render(resultArray(data));
+    } catch (error) {
+      if (signal.aborted) return;
+      count.textContent = 'Indisponibil';
+      root.replaceChildren(empty('!', 'Căutarea nu a reușit', error.message), button('Reîncearcă', () => searchSource(source)));
+    } finally {
+      if (!signal.aborted) {
+        searchRequests.delete(source);
+        root.setAttribute('aria-busy', 'false');
+      }
+    }
   }
-  function clearSearch() {
-    cancelSearch(); $('search-input').value = ''; selectedResultIndex = -1;
+  function cancelSearch() {
+    for (const controller of searchRequests.values()) controller.abort();
+    searchRequests.clear();
+    submittedQuery = '';
+    selectedResultIndex = -1;
+  }
+  async function performSearch() {
+    const query = $('search-input').value.trim();
+    if (!query) return clearSearch();
+    if (query === submittedQuery && searchRequests.size) return;
+    cancelSearch();
+    submittedQuery = query;
+    // Let local results render before the first Bible parse, but keep both
+    // other sources usable even if the local service is unavailable.
+    const local = searchSource('local');
+    const headStart = Promise.race([local, new Promise(resolve => setTimeout(resolve, 75))]);
+    await Promise.all([local, searchSource('bible', headStart), searchSource('web', headStart)]);
+  }
+  function resetResults() {
+    cancelSearch();
     ['local', 'web', 'bible'].forEach((source, i) => {
       const root = $(source + '-results-list'); root.setAttribute('aria-busy', 'false');
       root.replaceChildren(empty(['💻', '🌐', '📖'][i], 'Gata pentru căutare', 'Introduceți un titlu, vers sau referință.'));
-      $(source + '-count').textContent = 'Tastați';
+      $(source + '-count').textContent = 'Gata pentru căutare';
     });
+  }
+  function clearSearch() {
+    $('search-input').value = ''; resetResults(); $('search-input').focus();
   }
   async function openLocal(item, mode = 'default') {
     await post('/api/open', {path: item.path, mode});
@@ -392,11 +460,16 @@
     if ($('remote-modal').classList.contains('active')) return;
     const inSearch = event.target === $('search-input'); if (isTyping(event.target) && !inSearch) return;
     if (inSearch || (currentMode === 'none' && !isTyping(event.target))) {
+      if (!['ArrowDown', 'ArrowUp', 'Enter'].includes(event.key)) return;
       const cards = document.querySelectorAll('#local-results-list .card');
       if (cards.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
         event.preventDefault(); selectedResultIndex = (selectedResultIndex + (event.key === 'ArrowDown' ? 1 : -1) + cards.length) % cards.length; updateSelectedLocalResult();
       } else if (event.key === 'Enter' && inSearch) {
-        event.preventDefault(); if (selectedResultIndex >= 0) cards[selectedResultIndex]?.querySelector('.open-result')?.click(); else safely('Căutare', performSearch);
+        event.preventDefault();
+        if (event.repeat) return;
+        if (selectedResultIndex >= 0 && submittedQuery === $('search-input').value.trim()) {
+          cards[selectedResultIndex]?.querySelector('.open-result')?.click();
+        } else safely('Căutare', performSearch);
       } return;
     }
     if (isTyping(event.target) || event.repeat || currentMode === 'none' || event.target?.closest('button, a')) return;
@@ -428,7 +501,13 @@
   $('add-folder-btn').addEventListener('click', () => safely('Adăugare folder', addFolder));
   $('reindex-btn').addEventListener('click', () => safely('Indexare', triggerReindex));
   $('search-clear-btn').addEventListener('click', clearSearch);
-  $('bible-version-select').addEventListener('change', () => safely('Căutare', performSearch));
+  $('search-submit-btn').addEventListener('click', () => {
+    $('search-input').focus();
+    safely('Căutare', performSearch);
+  });
+  $('bible-version-select').addEventListener('change', () => {
+    if (submittedQuery) safely('Căutare', () => searchSource('bible'));
+  });
   $('drawer-start-btn').addEventListener('click', () => safely('Pornire PowerPoint', () => withProjectionLock(() => action('start'))));
   $('drawer-blackout-btn').addEventListener('click', () => safely('Ecran negru', () => withProjectionLock(() => action('blackout_toggle'))));
   $('drawer-clear-btn').addEventListener('click', () => safely('Vizibilitate text', () => withProjectionLock(() => action('clear_toggle'))));
@@ -439,9 +518,7 @@
   $('next-slide-btn').addEventListener('click', () => safely('Schimbare slide', () => withProjectionLock(() => sendSlide(activeSlide + 1))));
   initialiseTheme();
   $('search-input').addEventListener('input', () => {
-    cancelSearch(); selectedResultIndex = -1;
-    document.querySelectorAll('#local-results-list .card').forEach(card => card.classList.remove('selected'));
-    if (!$('search-input').value.trim()) clearSearch(); else searchTimer = setTimeout(() => safely('Căutare', performSearch), 180);
+    if (submittedQuery && submittedQuery !== $('search-input').value.trim()) resetResults();
   });
   document.addEventListener('keydown', keyboard);
   const voiceLink = $('voice-app-link'); if (settings.voiceUrl) { voiceLink.href = settings.voiceUrl; voiceLink.hidden = false; }

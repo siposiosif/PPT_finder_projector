@@ -1,344 +1,422 @@
-import re
+"""Presentation search. All postings contain small integer document IDs."""
+
+from array import array
+from collections import Counter, defaultdict
+from functools import lru_cache
 import html
+import os
+import re
+from typing import NamedTuple
 import unicodedata
-from collections import defaultdict
+
+
+# Translate separators in one pass, retaining newlines for snippet lookup.
+_LINE_TABLE = bytes(i if chr(i).isalnum() or i == 10 else 32 for i in range(128))
+_ROMANIAN = tuple(zip("ăâîșțşţ", "aaistst"))
+_WORDS = re.compile(r"\w+|\W+")
+_NUMBER = re.compile(r"\b\d+\b")
+_SONG = re.compile(r"^(?:#|c\b|c\.|cantarea\b|cantecul\b|imnul\b|song\b|hymn\b|nr\.?|no\.?)\s*(\d+)$", re.I)
+_NON_ASCII = re.compile(r"[^\x00-\x7f]")
+
+
+def _normalize_lines(text):
+    text = text.lower()
+    if not text.isascii():
+        # Most songs need only the Romanian replacements. Other scripts and
+        # decomposed accents still use the full Unicode normalization rules.
+        for letter, plain in _ROMANIAN:
+            text = text.replace(letter, plain)
+        if not text.isascii():
+            text = unicodedata.normalize("NFKD", text)
+            text = _NON_ASCII.sub(lambda m: "" if unicodedata.combining(m[0]) else " ", text)
+    return text.translate(_LINE_TABLE)
 
 
 def normalize_text(text):
-    """Normalize text by converting to lowercase, stripping diacritics and special characters."""
-    if not text:
-        return ""
-    text = text.lower()
-    replacements = {
-        'ă': 'a', 'â': 'a', 'î': 'i', 'ș': 's', 'ț': 't',
-        'ş': 's', 'ţ': 't'
-    }
-    for k, v in replacements.items():
-        text = text.replace(k, v)
-    nfkd_form = unicodedata.normalize('NFKD', text)
-    text = "".join([c for c in nfkd_form if not unicodedata.combining(c)])
-    text = re.sub(r'[^a-zA-Z0-9\s]', ' ', text)
-    text = re.sub(r'\s+', ' ', text).strip()
-    return text
+    """Fold accents, punctuation and whitespace for both songs and Bible text."""
+    return " ".join(_normalize_lines(text).split()) if text else ""
+
+
+def normalize_content(text):
+    """Derive phrase text and line-preserving snippet text in one Unicode pass."""
+    lines = _normalize_lines(text or "")
+    return " ".join(lines.split()), lines
 
 
 def extract_song_number(query):
-    """
-    Detect whether query represents a song/hymn number.
-    Matches: '124', '#124', 'c 124', 'cantarea 124', 'c. 124', 'nr 124', 'no. 124', etc.
-    Returns: integer string if found, else None
-    """
     clean = query.strip()
-    # Pure digit
     if clean.isdigit():
         return clean
-
-    # Prefix pattern
-    match = re.match(r'^(?:#|c\b|c\.|cantarea\b|cantecul\b|imnul\b|song\b|hymn\b|nr\.?|no\.?)\s*(\d+)$', clean, re.IGNORECASE)
-    if match:
-        return match.group(1)
-
-    return None
+    match = _SONG.match(clean)
+    return match.group(1) if match else None
 
 
 def levenshtein_distance(s1, s2):
-    """Compute Levenshtein edit distance between two strings."""
+    """Edit distance for individual words outside the presentation index."""
     if len(s1) < len(s2):
         s1, s2 = s2, s1
-    if len(s2) == 0:
-        return len(s1)
-    previous_row = range(len(s2) + 1)
-    for i, c1 in enumerate(s1):
-        current_row = [i + 1]
-        for j, c2 in enumerate(s2):
-            insertions = previous_row[j + 1] + 1
-            deletions = current_row[j] + 1
-            substitutions = previous_row[j] + (c1 != c2)
-            current_row.append(min(insertions, deletions, substitutions))
-        previous_row = current_row
-    return previous_row[-1]
+    row = range(len(s2) + 1)
+    for i, a in enumerate(s1, 1):
+        next_row = [i]
+        for j, b in enumerate(s2, 1):
+            next_row.append(min(row[j] + 1, next_row[-1] + 1, row[j - 1] + (a != b)))
+        row = next_row
+    return row[-1]
+
+
+def _edit_budget(word):
+    return 2 if len(word) > 5 else 1
 
 
 def is_fuzzy_match(q_word, target_word):
-    """Fast heuristic fuzzy matching with early length and character set pruning."""
-    q_len = len(q_word)
-    t_len = len(target_word)
-    
-    if q_len < 4 or t_len < 4:
-        return False
-        
-    max_dist = 2 if q_len > 5 else 1
-    if abs(q_len - t_len) > max_dist:
-        return False
-        
-    q_set = set(q_word)
-    t_set = set(target_word)
-    common_chars = len(q_set.intersection(t_set))
-    if common_chars < q_len - max_dist * 2:
-        return False
-        
-    return levenshtein_distance(q_word, target_word) <= max_dist
+    distance = _edit_budget(q_word)
+    return (min(len(q_word), len(target_word)) >= 4
+            and abs(len(q_word) - len(target_word)) <= distance
+            and len(set(q_word).intersection(target_word)) >= len(q_word) - 2 * distance
+            and levenshtein_distance(q_word, target_word) <= distance)
+
+
+class _Vocabulary:
+    """Compare one query to every token of a given length in parallel.
+
+    Each bit represents a distinct word. For example, positions[2]['a']
+    contains the bits of all words with 'a' as their third letter.
+    """
+
+    def __init__(self, length):
+        self.positions = [defaultdict(int) for _ in range(length)]
+        self.words = []
+        self.slots = {}
+        self.free = []
+
+    def add(self, word):
+        if self.free:
+            slot = self.free.pop()
+            self.words[slot] = word
+        else:
+            slot = len(self.words)
+            self.words.append(word)
+        self.slots[word] = slot
+        bit = 1 << slot
+        for position, char in zip(self.positions, word):
+            position[char] |= bit
+
+    def remove(self, word):
+        slot = self.slots.pop(word)
+        self.words[slot] = None
+        self.free.append(slot)
+        keep = ~(1 << slot)
+        for position, char in zip(self.positions, word):
+            position[char] &= keep
+
+    def matches(self, query, distance):
+        # row[d][j] marks tokens whose first j characters match the current
+        # query prefix within d edits. Only the diagonal band can qualify.
+        length = len(self.positions)
+        full = (1 << len(self.words)) - 1
+        budgets = range(distance + 1)
+        row = [[full if j <= d else 0 for j in range(length + 1)] for d in budgets]
+        for i, char in enumerate(query, 1):
+            current = [[full if i <= d else 0] + [0] * length for d in budgets]
+            for j in range(max(1, i - distance), min(length, i + distance) + 1):
+                same = self.positions[j - 1].get(char, 0)
+                for d in range(abs(i - j), distance + 1):
+                    hits = row[d][j - 1] & same
+                    if d:
+                        # Substitute, remove or insert one character.
+                        hits |= row[d - 1][j - 1] | row[d - 1][j] | current[d - 1][j - 1]
+                    current[d][j] = hits
+            row = current
+        bits = row[distance][length]
+        while bits:
+            lowest = bits & -bits
+            yield self.words[lowest.bit_length() - 1]
+            bits ^= lowest
+
+
+class FuzzyVocabulary:
+    """Index distinct words once and find spelling variants without scanning documents."""
+
+    def __init__(self):
+        self._groups = {}
+
+    def add(self, word):
+        length = len(word)
+        if 4 <= length <= 42:
+            if length not in self._groups:
+                self._groups[length] = _Vocabulary(length)
+            self._groups[length].add(word)
+
+    def remove(self, word):
+        if 4 <= len(word) <= 42:
+            self._groups[len(word)].remove(word)
+
+    def matches(self, word):
+        if len(word) < 4:
+            return
+        distance = _edit_budget(word)
+        for length in range(len(word) - distance, len(word) + distance + 1):
+            group = self._groups.get(length)
+            if group:
+                for hit in group.matches(word, distance):
+                    if hit and hit != word:
+                        yield hit
+
+
+def _postings():
+    return array("I")
+
+
+class _Document(NamedTuple):
+    path: str
+    title: str
+    content: str
+    numbers: tuple
+    lines: str
+    folded_path: str
 
 
 class SearchIndex:
-    """Inverted search index for high-speed presentation querying."""
-    
+    """Rank exact phrases, individual words, misspellings and song numbers."""
+
     def __init__(self):
-        self.title_index = defaultdict(set)     # word -> set of paths
-        self.content_index = defaultdict(set)   # word -> set of paths
-        self.title_words_cache = {}             # path -> list of title words
-        self.content_words_cache = {}           # path -> set of content words
-        self.title_numbers_cache = {}           # path -> set of numbers in title
-        self.all_paths = set()
+        self.clear()
 
     def clear(self):
-        self.title_index.clear()
-        self.content_index.clear()
-        self.title_words_cache.clear()
-        self.content_words_cache.clear()
-        self.title_numbers_cache.clear()
-        self.all_paths.clear()
+        self.title_index = defaultdict(_postings)
+        self.content_index = defaultdict(_postings)
+        self._numbers = defaultdict(_postings)
+        self._vocabulary = FuzzyVocabulary()
+        self._ids = {}
+        self._documents = []
+        self._free = []
 
     def build_from_documents(self, documents):
-        """Rebuild inverted index from a dict of document items."""
         self.clear()
         for path, doc in documents.items():
             self.add_document(path, doc)
 
     def add_document(self, path, doc):
-        """Add or update a single document in the index."""
-        norm_title = doc.get("norm_title", "")
-        norm_content = doc.get("norm_content", "")
-        
-        t_words = norm_title.split()
-        c_words = set(norm_content.split())
-        
-        # Extract all numbers from title for instant numeric matching
-        numbers_in_title = set(re.findall(r'\b\d+\b', doc.get("title", "") + " " + norm_title))
-        
-        self.title_words_cache[path] = t_words
-        self.content_words_cache[path] = c_words
-        self.title_numbers_cache[path] = numbers_in_title
-        self.all_paths.add(path)
-        
-        for w in t_words:
-            self.title_index[w].add(path)
-        for w in c_words:
-            self.content_index[w].add(path)
+        if path in self._ids:
+            self.remove_document(path)
+        doc_id = self._free.pop() if self._free else len(self._documents)
+        title = doc.get("norm_title", "")
+        content = doc.get("norm_content", "")
+        numbers = tuple(set(_NUMBER.findall(doc.get("title", "") + " " + title)))
+        # One compact string per deck retains line boundaries for snippets.
+        # Avoid allocating lists of words or per-slide objects for every hit.
+        lines = doc.get("norm_lines")
+        if lines is None:
+            lines = _normalize_lines(doc.get("content", ""))
+        entry = _Document(path, title, content, numbers, lines, path.casefold())
+        if doc_id == len(self._documents):
+            self._documents.append(entry)
+        else:
+            self._documents[doc_id] = entry
+        self._ids[path] = doc_id
+        for number in numbers:
+            self._numbers[number].append(doc_id)
+        for index, text in ((self.title_index, title), (self.content_index, content)):
+            for word in set(text.split()):
+                if word not in self.title_index and word not in self.content_index:
+                    self._vocabulary.add(word)
+                index[word].append(doc_id)
+
+    def remove_document(self, path):
+        doc_id = self._ids.pop(path, None)
+        if doc_id is None:
+            return
+        doc = self._documents[doc_id]
+        self._documents[doc_id] = None
+        self._free.append(doc_id)
+        for index, words in ((self.title_index, doc.title.split()),
+                             (self.content_index, doc.content.split()), (self._numbers, doc.numbers)):
+            for word in set(words):
+                index[word].remove(doc_id)
+                if not index[word]:
+                    del index[word]
+                    if (index is not self._numbers and word not in self.title_index
+                            and word not in self.content_index):
+                        self._vocabulary.remove(word)
+
+    def _fuzzy_words(self, word):
+        if len(word) < 4:
+            return
+        distance = _edit_budget(word)
+        chars = set(word)
+        minimum = len(word) - distance * 2
+        if len(chars) < minimum:
+            return
+        for hit in self._vocabulary.matches(word):
+            if len(chars.intersection(hit)) >= minimum:
+                yield hit
+
+    def _rank(self, phrase, words, limit, highlights):
+        candidates = set()
+        postings = {}
+        counts = Counter(words)
+        for word in counts:
+            titles = set(self.title_index.get(word, ()))
+            contents = set(self.content_index.get(word, ()))
+            candidates.update(titles, contents)
+            postings[word] = (titles, contents, set(), set())
+
+        # Fuzzy scores still break ties on multi-word searches even when
+        # exact matches alone supply all of the candidate presentations.
+        expand = len(candidates) < 10
+        for word, (_, _, near_titles, near_contents) in postings.items():
+            for typo in self._fuzzy_words(word):
+                highlights.add(typo)
+                near_titles.update(self.title_index.get(typo, ()))
+                near_contents.update(self.content_index.get(typo, ()))
+            if expand:
+                candidates.update(near_titles, near_contents)
+
+        matches = [(word, repeats, *postings[word]) for word, repeats in counts.items()]
+        count = len(words)
+        # A single word appearing in both fields scores at least 610.
+        # Without a title substring it can score at most 400, even if fuzzy.
+        prune = False
+        if count == 1 and limit > 0:
+            titles, contents, _, _ = postings[phrase]
+            prune = len(titles & contents) >= limit
+        for doc_id in candidates:
+            doc = self._documents[doc_id]
+            title, content = doc.title, doc.content
+            if title == phrase:
+                ts = 1500
+            elif title.startswith(phrase):
+                ts = 800
+            elif phrase in title:
+                ts = 400
+            elif prune:
+                continue
+            else:
+                matched = 0
+                for _, repeats, titles, _, near_titles, _ in matches:
+                    if doc_id in titles:
+                        matched += repeats
+                    elif doc_id in near_titles:
+                        matched += 0.5 * repeats
+                ts = 200 * (matched / count) if matched else 0
+            cs = 0
+            if content:
+                if phrase in content:
+                    cs = 200 + 10 * min(content.count(phrase), 10)
+                else:
+                    matched = 0
+                    for word, repeats, _, contents, _, near_contents in matches:
+                        if doc_id in contents:
+                            matched += repeats
+                            cs += min(content.count(word), 8) * 3 * repeats
+                        elif doc_id in near_contents:
+                            matched += 0.5 * repeats
+                    if matched:
+                        cs += 80 * (matched / count)
+            if ts or cs:
+                yield (-(ts + cs), -ts, -cs, title, doc.folded_path, doc_id)
 
     def search(self, query, index_data, limit=None):
-        """
-        Execute ranked query across index.
-        Returns: (results_list, is_numeric_search)
-        """
+        """Return (ranked results, is_numeric), rendering only the requested hits."""
         query = query.strip()
-        if not query:
+        phrase = normalize_text(query)
+        words = phrase.split()
+        if not words:
             return [], False
-
-        norm_query = normalize_text(query)
-        q_words = norm_query.split()
-        if not q_words:
-            return [], False
-
-        song_num = extract_song_number(query)
-        is_numeric = song_num is not None
-
+        number = extract_song_number(query)
         if limit is None:
-            limit = 20 if is_numeric else 10
+            limit = 20 if number else 10
+        highlights = set(words)
+        if number:
+            highlights = None
+            leading = re.compile(rf"^\D*{number}\b")
+            ranked = []
+            for doc_id in self._numbers.get(number, ()):
+                entry = self._documents[doc_id]
+                doc = index_data.get(entry.path)
+                if doc:
+                    score = 10000 if leading.match(doc.get("title", "")) else 5000
+                    ranked.append((-score, -score, 0, entry.title, entry.folded_path, doc_id))
+            ranked.sort()
+        else:
+            ranked = sorted(self._rank(phrase, words, limit, highlights))
 
-        scored_candidates = {}
-
-        if is_numeric:
-            # Numeric search: Match presentations with this song number in title or name
-            target_num = song_num
-            for path, numbers in self.title_numbers_cache.items():
-                if target_num in numbers:
-                    doc = index_data.get(path)
-                    if not doc:
-                        continue
-                    # Prioritize presentations whose title starts with or equals the number
-                    title = doc.get("title", "")
-                    score = 5000
-                    if re.match(rf'^\D*{target_num}\b', title):
-                        score += 5000
-                    scored_candidates[path] = {
-                        "path": path,
-                        "name": doc.get("name", ""),
-                        "title": title,
-                        "raw_content": doc.get("content", ""),
-                        "title_score": score,
-                        "content_score": 0,
-                        "score": score
-                    }
-            
-            # Sort numeric results
-            results = list(scored_candidates.values())
-            # Relevance is authoritative. Folder/name are deterministic
-            # tie-breakers and must never move a lower-scoring result upward.
-            results.sort(key=lambda x: (
-                -x["score"], normalize_text(x["title"]), x["path"].casefold()
-            ))
-            top_results = results[:limit]
-
-            for item in top_results:
-                item["snippet"] = get_highlighted_snippet(item["raw_content"], query)
-                del item["raw_content"]
-                import os
-                item["folder"] = os.path.dirname(item["path"])
-
-            return top_results, True
-
-        # Non-numeric text search:
-        # 1. Gather candidate documents that match at least one query word
-        candidates = set()
-        for qw in q_words:
-            candidates.update(self.title_index.get(qw, set()))
-            candidates.update(self.content_index.get(qw, set()))
-
-        # If candidates are few and words are >= 4 chars, do fuzzy candidate search
-        if len(candidates) < 10:
-            for qw in q_words:
-                if len(qw) >= 4:
-                    for indexed_word, paths in self.title_index.items():
-                        if is_fuzzy_match(qw, indexed_word):
-                            candidates.update(paths)
-                    for indexed_word, paths in self.content_index.items():
-                        if is_fuzzy_match(qw, indexed_word):
-                            candidates.update(paths)
-
-        # 2. Score candidates
-        for path in candidates:
+        results = []
+        token_cache = {}
+        for total, ts, cs, _, _, doc_id in ranked[:limit]:
+            entry = self._documents[doc_id]
+            path = entry.path
             doc = index_data.get(path)
-            if not doc:
-                continue
-
-            norm_title = doc.get("norm_title", "")
-            norm_content = doc.get("norm_content", "")
-            t_words = self.title_words_cache.get(path, [])
-            c_words = self.content_words_cache.get(path, set())
-
-            title_score = 0
-            # Title exact phrase matches
-            if norm_query == norm_title:
-                title_score += 1500
-            elif norm_title.startswith(norm_query):
-                title_score += 800
-            elif norm_query in norm_title:
-                title_score += 400
-            else:
-                # Word-level title match
-                matched_title_words = 0
-                for qw in q_words:
-                    if qw in t_words:
-                        matched_title_words += 1.0
-                    else:
-                        for tw in t_words:
-                            if is_fuzzy_match(qw, tw):
-                                matched_title_words += 0.5
-                                break
-                if matched_title_words > 0:
-                    title_score += 200 * (matched_title_words / len(q_words))
-
-            content_score = 0
-            if norm_content:
-                if norm_query in norm_content:
-                    content_score += 200 + (10 * min(norm_content.count(norm_query), 10))
-                else:
-                    matched_content_words = 0
-                    for qw in q_words:
-                        if qw in c_words:
-                            matched_content_words += 1.0
-                            content_score += min(norm_content.count(qw), 8) * 3
-                        else:
-                            for cw in c_words:
-                                if is_fuzzy_match(qw, cw):
-                                    matched_content_words += 0.5
-                                    break
-                    if matched_content_words > 0:
-                        content_score += 80 * (matched_content_words / len(q_words))
-
-            total_score = title_score + content_score
-            if total_score > 0:
-                scored_candidates[path] = {
-                    "path": path,
-                    "name": doc.get("name", ""),
-                    "title": doc.get("title", ""),
-                    "raw_content": doc.get("content", ""),
-                    "title_score": title_score,
-                    "content_score": content_score,
-                    "score": total_score
-                }
-
-        results = list(scored_candidates.values())
-        # Always rank by the highest total relevance score. Component scores
-        # only resolve equal totals; title and path keep equal results stable.
-        results.sort(key=lambda x: (
-            -x["score"],
-            -x["title_score"],
-            -x["content_score"],
-            normalize_text(x["title"]),
-            x["path"].casefold(),
-        ))
-        top_results = results[:limit]
-
-        import os
-        for item in top_results:
-            item["snippet"] = get_highlighted_snippet(item["raw_content"], query)
-            del item["raw_content"]
-            item["folder"] = os.path.dirname(item["path"])
-
-        return top_results, False
+            if doc:
+                results.append({
+                    "path": path, "name": doc.get("name", ""), "title": doc.get("title", ""),
+                    "title_score": -ts, "content_score": -cs, "score": -total,
+                    "snippet": _snippet(doc.get("content", ""), entry.lines, words, token_cache,
+                                        highlights, self.content_index),
+                    "folder": os.path.dirname(path),
+                })
+        return results, number is not None
 
 
-def get_highlighted_snippet(content, query):
-    """Extract and safely HTML-highlight the best matching line."""
+@lru_cache(maxsize=4096)
+def _normalize_word(word):
+    return normalize_text(word)
+
+
+def _highlight(word, words, highlights, vocabulary):
+    if not word.isalnum():
+        return html.escape(word)
+    norm = _normalize_word(word) if len(word) <= 64 else normalize_text(word)
+    if highlights is not None and norm in highlights:
+        return f"<mark>{word}</mark>"
+    # A combining accent may split the raw token where the folded index
+    # contains a single word. Fall back only for tokens outside the index.
+    check_distance = highlights is None or norm not in vocabulary
+    for q in words:
+        if (q == norm or (len(q) > 3 and q in norm) or (len(norm) > 3 and norm in q)
+                or (check_distance and is_fuzzy_match(q, norm))):
+            return f"<mark>{word}</mark>"
+    return word
+
+
+def _snippet(content, lines, words, token_cache, highlights=None, vocabulary=None):
     if not content:
         return ""
-        
-    q_words = normalize_text(query).split()
-    if not q_words:
-        safe_snippet = html.escape(content[:150])
-        return safe_snippet + "..." if len(content) > 150 else safe_snippet
-        
-    lines = [line.strip() for line in content.split('\n') if line.strip()]
-    best_line = ""
-    max_matches = -1
-    
-    for line in lines:
-        line_norm = normalize_text(line)
-        matches = sum(1 for qw in q_words if qw in line_norm)
-        if matches > max_matches:
-            max_matches = matches
-            best_line = line
-            if matches == len(q_words):
-                break
-                
-    if not best_line:
-        best_line = lines[0] if lines else ""
-        
-    words = re.findall(r'\w+|\W+', best_line)
-    highlighted_words = []
-    for word in words:
-        escaped_word = html.escape(word)
-        if word.isalnum():
-            word_norm = normalize_text(word)
-            matched = False
-            for qw in q_words:
-                if qw == word_norm or (len(qw) > 3 and qw in word_norm) or (len(word_norm) > 3 and word_norm in qw) or is_fuzzy_match(qw, word_norm):
-                    matched = True
+    if not words:
+        return html.escape(content[:150]) + ("..." if len(content) > 150 else "")
+    if len(words) == 1:
+        pos = lines.find(words[0])
+        best = lines.count("\n", 0, pos) if pos >= 0 else None
+    else:
+        best = None
+        most = 0
+        for index, line in enumerate(lines.split("\n")):
+            matches = 0
+            for word in words:
+                matches += word in line
+            if matches > most:
+                best = index
+                most = matches
+                if most == len(words):
                     break
-            if matched:
-                highlighted_words.append(f"<mark>{escaped_word}</mark>")
-            else:
-                highlighted_words.append(escaped_word)
-        else:
-            highlighted_words.append(escaped_word)
-            
-    snippet = "".join(highlighted_words)
+    if best is None:
+        text = content.lstrip().partition("\n")[0].rstrip()
+    else:
+        text = content.split("\n", best + 1)[best].strip()
+    parts = []
+    for token in _WORDS.findall(text):
+        if token not in token_cache:
+            token_cache[token] = _highlight(token, words, highlights, vocabulary)
+        parts.append(token_cache[token])
+    snippet = "".join(parts)
     if len(snippet) > 200:
         idx = snippet.find("<mark>")
         if idx > 50:
-            snippet = "..." + snippet[idx-30:idx+150] + "..."
-        else:
-            snippet = snippet[:180] + "..."
+            return "..." + snippet[idx - 30:idx + 150] + "..."
+        return snippet[:180] + "..."
     return snippet
+
+
+def get_highlighted_snippet(content, query):
+    lines = _normalize_lines(content or "")
+    return _snippet(content, lines, normalize_text(query).split(), {})

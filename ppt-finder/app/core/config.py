@@ -4,6 +4,7 @@ import socket
 import logging
 import tempfile
 import threading
+from functools import lru_cache
 
 # Determine base app directory
 if getattr(sys, 'frozen', False):
@@ -76,6 +77,24 @@ def save_config(paths):
             except OSError:
                 pass
         return False
+
+
+@lru_cache(maxsize=1)
+def _search_roots(config, stamp, generation):
+    """Resolve folders once per config revision and index generation."""
+    return tuple(os.path.normcase(os.path.realpath(os.path.abspath(folder))).rstrip(os.sep) + os.sep
+                 for folder in load_config())
+
+
+def search_roots(generation):
+    with CONFIG_LOCK:
+        try:
+            info = os.stat(CONFIG_FILE)
+        except FileNotFoundError:
+            load_config()
+            info = os.stat(CONFIG_FILE)
+        stamp = info.st_ino, info.st_mtime_ns, info.st_size
+        return _search_roots(CONFIG_FILE, stamp, generation)
 
 
 def is_safe_path(path):

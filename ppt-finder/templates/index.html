@@ -4,8 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>PPT Finder Pro - Căutare Avansată & Proiecție</title>
+  <link rel="icon" type="image/x-icon" href="/static/ppt-finder.ico">
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/qrious/4.0.2/qrious.min.js"></script>
-  <link rel="stylesheet" href="/static/css/style.css?v=20261009-1">
+  <link rel="stylesheet" href="/static/css/style.css?v=20261221-4">
 </head>
 <body
   data-access-code="{{ access_code }}"
@@ -18,12 +19,12 @@
   <!-- App Header -->
   <header>
     <div class="logo">
-      <span class="logo-icon">📊</span>
+      <img class="logo-icon" src="/static/ppt-finder.ico" width="42" height="42" alt="">
       <span class="logo-text">PPT Finder <small>Pro</small></span>
     </div>
 
     <div class="header-actions">
-      <a class="nav-btn" id="voice-app-link" href="#" target="ppt-voice" rel="noopener" hidden>🎙 Voce · aplicație separată</a>
+      <a class="nav-btn" id="voice-app-link" href="#" target="ppt-voice" rel="noopener" hidden><span aria-hidden="true">🎙</span> Voce</a>
       <button class="nav-btn theme-toggle" id="theme-toggle" type="button" aria-label="Schimbă tema" title="Schimbă tema">
         <span id="theme-toggle-icon" aria-hidden="true">◐</span>
         <span id="theme-toggle-label">Temă sistem</span>
@@ -35,7 +36,7 @@
         <span>📺</span> Ecran proiecție
       </button>
       <button class="nav-btn" id="settings-btn" type="button">
-        <span>⚙️</span> Setări Foldere
+        <span>⚙️</span> Setări
       </button>
     </div>
   </header>
@@ -73,8 +74,32 @@
       <div class="settings-footer">
         <button class="btn btn-warning" id="reindex-btn" type="button">Reindexează Toate Fișierele</button>
       </div>
+      <section id="update-settings" class="update-settings" aria-labelledby="updates-heading" hidden>
+        <div>
+          <h3 id="updates-heading">Actualizări PPT Finder</h3>
+          <label><input type="checkbox" id="updates-enabled" disabled> Verifică actualizările la pornire</label>
+          <p id="updates-status" role="status"></p>
+        </div>
+        <button class="btn" type="button" id="updates-check" disabled>Verifică acum</button>
+      </section>
     </div>
   </section>
+
+  <!-- Nonmodal so a background check never grabs focus from the operator. -->
+  <aside id="update-dialog" class="update-dialog" role="dialog" aria-modal="false"
+         aria-labelledby="update-heading" aria-describedby="update-versions update-detail" hidden>
+    <div class="update-copy" aria-live="polite">
+      <h2 id="update-heading">Actualizare disponibilă</h2>
+      <p id="update-versions" translate="no"></p>
+      <p id="update-detail">După descărcare, închide PPT Finder și rulează programul de instalare.</p>
+      <p id="update-error" role="alert" hidden></p>
+    </div>
+    <div class="update-actions">
+      <a class="btn btn-primary" id="update-download" target="_blank" rel="noopener noreferrer">Actualizează</a>
+      <button class="btn" id="update-ignore" type="button" title="Ignoră până la următoarea pornire">Ignoră</button>
+      <button class="btn btn-outline" id="update-never" type="button" title="Poți reactiva verificările din Setări">Nu mă mai întreba</button>
+    </div>
+  </aside>
 
   <!-- Search Hero Bar -->
   <section class="search-section">
@@ -83,12 +108,13 @@
       <h1>Caută. Pregătește. Proiectează.</h1>
       <p>Deschide PPT/PPTX în aplicația implicită sau proiectează textul în fereastra pentru public.</p>
     </div>
-    <div class="search-box">
+    <div class="search-box" role="search">
       <span class="search-icon">🔍</span>
-      <input type="text" id="search-input" aria-label="Caută prezentări, cântece și versete" placeholder="Titlu, vers, #124 sau Ioan 3:16…" autofocus autocomplete="off">
+      <input type="text" id="search-input" aria-label="Caută prezentări, cântece și versete" aria-describedby="search-help" placeholder="Titlu, vers, #124 sau Ioan 3:16…" enterkeyhint="search" autofocus autocomplete="off">
       <button class="clear-btn" id="search-clear-btn" type="button" aria-label="Șterge căutarea">&times;</button>
+      <button class="btn btn-primary" id="search-submit-btn" type="button">Caută</button>
     </div>
-    <p class="search-help">↑ ↓ selectează rezultatul local · Enter deschide fișierul · căutările funcționează independent</p>
+    <p class="search-help" id="search-help">Enter pentru căutare · ↑ ↓ pentru selectare · Enter din nou pentru a deschide fișierul selectat</p>
   </section>
 
   <!-- Main Multi-Column Results View -->
@@ -101,7 +127,7 @@
           <span class="col-icon">💻</span>
           <h2>Fișiere Locale PPT / PPTX</h2>
         </div>
-        <span class="badge" id="local-count">Tastați pentru a căuta</span>
+        <span class="badge" id="local-count" aria-live="polite">Gata pentru căutare</span>
       </div>
       <div class="results-list" id="local-results-list">
         <div class="empty-state">
@@ -119,7 +145,7 @@
           <span class="col-icon">🌐</span>
           <h2>Resurse Creștine</h2>
         </div>
-        <span class="badge" id="web-count">Tastați pentru a căuta</span>
+        <span class="badge" id="web-count">Gata pentru căutare</span>
       </div>
       <div class="results-list" id="web-results-list">
         <div class="empty-state">
@@ -143,14 +169,14 @@
             <option value="{{ version.key }}"{% if version.key == 'ron-rccv' %} selected{% endif %}>{{ version.name }}</option>
             {% endfor %}
           </select>
-          <span class="badge" id="bible-count">Tastați</span>
+          <span class="badge" id="bible-count">Gata pentru căutare</span>
         </div>
       </div>
       <div class="results-list" id="bible-results-list">
         <div class="empty-state">
           <div class="empty-icon">📖</div>
           <h4>Biblia Integrată</h4>
-          <p>Căutați referințe (ex: <em>Ioan 3:16</em>, <em>Genesa 1:1-3</em>) sau cuvinte cheie.</p>
+          <p>Scrieți Ioan, Ioan 3, Ioan 3 16 sau cuvinte dintr-un verset.</p>
         </div>
       </div>
     </div>
@@ -258,7 +284,8 @@
     </div>
   </aside>
 
-  <script src="/static/js/i18n.js?v=20261009-1"></script>
-  <script src="/static/js/main.js?v=20261010-2"></script>
+  <script src="/static/js/i18n.js?v=20261221-4"></script>
+  <script src="/static/js/main.js?v=20261221-2"></script>
+  <script src="/static/js/updates.js?v=20261221-4"></script>
 </body>
 </html>
