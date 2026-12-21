@@ -6,7 +6,7 @@ PPT Finder runs local song search, slide previews, audience projection, PowerPoi
 
 ## Install on Windows
 
-Run **PPT-Finder-Setup.exe** on 64-bit Windows. Setup installs PPT Finder under `%LOCALAPPDATA%\Programs\PPT Finder` for the current Windows user. Open **PPT Finder** from Start. **PPT Finder - Launch options** lists all 23 shortcuts. Run the new installer to update an existing installation. Close the running application first.
+Download [PPT-Finder-Setup.exe](https://github.com/siposiosif/PPT_finder_projector/releases/latest/download/PPT-Finder-Setup.exe) and run it on 64-bit Windows. Setup installs PPT Finder under `%LOCALAPPDATA%\Programs\PPT Finder` for the current Windows user. Open **PPT Finder** from Start. **PPT Finder - Launch options** lists all 23 shortcuts. Close the running application before updating. Users of the date-numbered build `2026.12.21.2` need to run the 2.1.0 installer manually once.
 
 Setup verifies the files it extracts, keeps personal settings and downloaded models, and registers an uninstaller in **Settings → Apps → Installed apps**. Removing an installed copy leaves personal files on disk. A portable copy is separate. Its settings and index are not automatically copied to an installed copy.
 
@@ -111,7 +111,7 @@ For search and projection development alone, omit `-WithVoice`. To build the com
 .\build.ps1 -Installer
 ```
 
-Distribute only **dist/PPT-Finder-Setup.exe**. The build also writes **dist/version.json** for the two websites. See [Publishing an update](ppt-finder/installer/README.md). The optional illustrated guide is included when present. The portable files and machine-specific shortcuts go into `release\`. Keep that working folder private, as it can include personal settings, the song index and voice models.
+Attach **dist/PPT-Finder-Setup.exe** to the matching GitHub release. The build also writes **dist/version.json** for the two update sites. See [Publishing an update](ppt-finder/installer/README.md). The optional illustrated guide is included when present. The portable files and machine-specific shortcuts go into `release\`. Keep that working folder private, as it can include personal settings, the song index and voice models.
 
 The repository tracks the build inputs, tests and original artwork. The 46 Bible translations and notices come from a pinned [Open Bibles](https://github.com/seven1m/open-bibles) revision. Run `python restore_bibles.py --check` to check the local copies without internet. Downloaded dependencies, model weights, installer binaries, logs and user data stay out of source control.
 

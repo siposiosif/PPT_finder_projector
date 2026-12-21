@@ -145,7 +145,7 @@ def register_app(exe, *, installer_managed=False):
         for name, value in {
             'DisplayName': APP_NAME,
             'DisplayIcon': f'"{exe}",0',
-            'DisplayVersion': f'{ms >> 16}.{ms & 65535}.{ls >> 16}.{ls & 65535}',
+            'DisplayVersion': f'{ms >> 16}.{ms & 65535}.{ls >> 16}' + (f'.{ls & 65535}' if ls & 65535 else ''),
             'InstallLocation': str(exe.parent),
             'UninstallString': f'"{exe}" --unregister',
             'NoModify': 1, 'NoRepair': 1,

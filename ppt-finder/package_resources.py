@@ -12,6 +12,13 @@ ROOT = Path(__file__).resolve().parent
 OUTPUT = ROOT / ".build"
 
 
+def add_file(archive, path, name):
+    # Compress large libraries and translations with LZMA to fit a single
+    # GitHub release asset. Use faster Deflate for the many small source files.
+    method = zipfile.ZIP_LZMA if path.stat().st_size > 200_000 else zipfile.ZIP_DEFLATED
+    archive.write(path, name, compress_type=method)
+
+
 def add_tree(archive, directory, prefix, exclude=()):
     for root, dirs, names in os.walk(directory):
         relative = Path(root).relative_to(directory)
@@ -22,7 +29,7 @@ def add_tree(archive, directory, prefix, exclude=()):
         for name in sorted(names):
             path = Path(root) / name
             if path.suffix.lower() not in {".pyc", ".pyo", ".whl", ".exe", ".pth"}:
-                archive.write(path, prefix / relative / name)
+                add_file(archive, path, prefix / relative / name)
 
 
 def package():
@@ -42,12 +49,12 @@ def package():
             raise SystemExit(f"Missing voice dependency: {package}")
     with zipfile.ZipFile(OUTPUT / "bibles.tmp", "w", zipfile.ZIP_DEFLATED) as archive:
         for path in bibles:
-            archive.write(path, path.name)
+            add_file(archive, path, path.name)
     os.replace(OUTPUT / "bibles.tmp", OUTPUT / "bibles.zip")
     print("Bundling voice dependencies...", flush=True)
     # Keep real module sources for torch introspection and dynamic Transformers imports.
     # The standard library supplements the subset frozen by PyInstaller.
-    with zipfile.ZipFile(OUTPUT / "voice.tmp", "w", zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+    with zipfile.ZipFile(OUTPUT / "voice.tmp", "w", zipfile.ZIP_DEFLATED) as archive:
         add_tree(archive, Path(sysconfig.get_path("stdlib")), Path("Lib"),
                  {"site-packages", "test", "idlelib", "ensurepip", "tkinter", "turtledemo"})
         add_tree(archive, Path(sys.base_prefix) / "DLLs", Path("DLLs"))

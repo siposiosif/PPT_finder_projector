@@ -25,7 +25,7 @@ class UpdateTests(unittest.TestCase):
     @staticmethod
     def mirror(host):
         version = '2.10.0' if host.endswith('.eu') else '2.9.10'
-        return updates.version_key(version), version, f'https://{host}{updates.INSTALLER}'
+        return updates.version_key(version), version, f'{updates.RELEASES}/{version}/{updates.INSTALLER}'
 
     def test_numeric_comparison_and_highest_available_mirror(self):
         self.assertEqual(updates.version_key('v2.1.9'), updates.version_key('2.1.9.0'))
@@ -36,7 +36,7 @@ class UpdateTests(unittest.TestCase):
         result = self.client.get('/api/updates').get_json()
         self.assertTrue(result['available'])
         self.assertEqual(result['latest'], '2.10.0')
-        self.assertEqual(result['url'], 'https://www.pptfinder.eu/downloads/PPT-Finder-Setup.exe')
+        self.assertEqual(result['url'], 'https://github.com/siposiosif/PPT_finder_projector/releases/download/2.10.0/PPT-Finder-Setup.exe')
         self.assertCountEqual([c.args[0] for c in self.fetch.call_args_list], updates.MIRRORS)
         self.assertEqual(self.service.check(), result)
         self.assertEqual(self.fetch.call_count, 2)
@@ -50,6 +50,17 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(self.service.check()['status'], 'unavailable')
         self.fetch.side_effect = lambda host: None if host.endswith('.ro') else self.mirror(host)
         self.assertTrue(self.service.check(manual=True)['available'])
+
+    def test_retired_build_does_not_replace_a_public_release(self):
+        def mirror(host):
+            version = '2026.12.21.2' if host.endswith('.ro') else '2.1.1'
+            return updates.version_key(version), version, f'{updates.RELEASES}/{version}/{updates.INSTALLER}'
+
+        self.fetch.side_effect = mirror
+        current = updates.UpdateService(self.root, '2.1.0')
+        self.assertEqual(current.check()['latest'], '2.1.1')
+        self.fetch.side_effect = lambda host: mirror('www.pptfinder.ro')
+        self.assertFalse(current.check(manual=True)['available'])
 
     def test_ignore_this_launch_and_never_ask_preference(self):
         self.service.check()
@@ -86,9 +97,11 @@ class ManifestTests(unittest.TestCase):
         response.status = 200
         response.read.return_value = json.dumps({'version': '2.10.1', 'tag': 'v2.10.1',
                                                   'url': 'https://other.invalid/setup.exe'}).encode()
-        self.assertEqual(updates.fetch_release(host)[2], f'https://{host}{updates.INSTALLER}')
+        self.assertEqual(updates.fetch_release(host)[2], f'{updates.RELEASES}/2.10.1/PPT-Finder-Setup.exe')
         connection.assert_called_with(host, timeout=3)
         response.read.assert_called_with(updates.MAX_MANIFEST + 1)
+        response.read.return_value = b'{"version":"v2.1.0","tag":"2.1.0","download":"https://other.invalid/app.exe"}'
+        self.assertEqual(updates.fetch_release(host)[2], f'{updates.RELEASES}/2.1.0/PPT-Finder-Setup.exe')
         for body in (b'<html>missing', b'[]', b'{}', b'{"version":"2.2.1","tag":"2.2.0"}',
                      b'{"version":"2.2.1"}' + b' ' * 4096):
             response.read.return_value = body

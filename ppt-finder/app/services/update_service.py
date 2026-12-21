@@ -13,8 +13,12 @@ from app.core.config import APP_DIR, RESOURCE_DIR
 
 VERSION = Path(RESOURCE_DIR, 'VERSION').read_text(encoding='ascii').strip()
 MIRRORS = ('www.pptfinder.ro', 'www.pptfinder.eu')
-INSTALLER = '/downloads/PPT-Finder-Setup.exe'
+RELEASES = 'https://github.com/siposiosif/PPT_finder_projector/releases/download'
+INSTALLER = 'PPT-Finder-Setup.exe'
 MAX_MANIFEST = 4096
+# The final date-numbered development build preceded 2.1.0. A stale copy
+# on either mirror must never outrank a public release.
+RETIRED_BUILD = (2026, 12, 21, 2)
 
 
 def version_key(text):
@@ -28,8 +32,8 @@ def version_key(text):
 
 
 def fetch_release(host):
-    # A fixed HTTPS path on the responding mirror is the only possible target.
-    # Never follow a redirect or use a download URL supplied by a manifest.
+    # Read only release numbers from the mirrors. The verified numeric tag
+    # selects a fixed asset in this project's public GitHub repository.
     client = HTTPSConnection(host, timeout=3)
     try:
         client.request('GET', '/version.json', headers={'Accept': 'application/json',
@@ -47,7 +51,8 @@ def fetch_release(host):
         number = version_key(tag)
         if 'tag' in manifest and version_key(manifest['tag']) != number:
             return None
-        return number, tag.removeprefix('v'), f'https://{host}{INSTALLER}'
+        version = tag.removeprefix('v')
+        return number, version, f'{RELEASES}/{version}/{INSTALLER}'
     except (OSError, HTTPException, ValueError, RecursionError):
         return None
     finally:
@@ -93,7 +98,8 @@ class UpdateService:
                 if not self.enabled or (self._checked and not manual):
                     return self._state()
             with ThreadPoolExecutor(max_workers=2) as pool:
-                valid = filter(None, pool.map(fetch_release, MIRRORS))
+                valid = (item for item in pool.map(fetch_release, MIRRORS)
+                         if item and item[0] != RETIRED_BUILD)
                 latest = max(valid, key=lambda release: release[0], default=None)
             with self._lock:
                 if self.enabled:

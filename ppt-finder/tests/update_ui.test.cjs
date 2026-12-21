@@ -9,7 +9,7 @@ const {setImmediate: tick} = require('node:timers/promises');
 const script = name => fs.readFileSync(path.join(__dirname, '../static/js/' + name), 'utf8');
 const offer = {
   enabled: true, available: true, current: '2026.12.21.9', latest: '2026.12.21.10',
-  url: 'https://www.pptfinder.ro/downloads/PPT-Finder-Setup.exe', status: 'available'
+  url: 'https://github.com/siposiosif/PPT_finder_projector/releases/download/2026.12.21.10/PPT-Finder-Setup.exe', status: 'available'
 };
 
 function operator(hostname = '127.0.0.1', language = 'ro') {
@@ -60,14 +60,14 @@ test('a later version is offered without navigating or stealing search input', a
   assert.equal(get('updates-enabled').checked, true);
   get('updates-check').click();
   assert.equal(requests[2].url, '/api/updates?check=1');
-  requests[2].reply({...offer, url: 'https://github.com/siposiosif/PPT_finder_projector/releases/latest'});
+  requests[2].reply(offer);
   await tick();
   assert.equal(dialog.hidden, false);
 });
 
 test('Never ask again persists, handles failure and can be reversed in Settings', async () => {
   const {requests, get, dialog} = operator();
-  requests[0].reply({...offer, url: 'https://www.pptfinder.eu/downloads/PPT-Finder-Setup.exe'});
+  requests[0].reply(offer);
   await tick();
   get('update-never').click();
   assert.deepEqual(JSON.parse(requests[1].options.body), {enabled: false});
@@ -91,6 +91,15 @@ test('Never ask again persists, handles failure and can be reversed in Settings'
   assert.equal(requests.length, 4);
 });
 
+test('three-part tags point to the installer for the exact advertised release', async () => {
+  const {requests, get, dialog} = operator();
+  const url = 'https://github.com/siposiosif/PPT_finder_projector/releases/download/2.1.0/PPT-Finder-Setup.exe';
+  requests[0].reply({...offer, current: '2.0.0', latest: '2.1.0', url});
+  await tick();
+  assert.equal(dialog.hidden, false);
+  assert.equal(get('update-download').href, url);
+});
+
 test('offline, disabled, stale, malformed or untrusted offers never interrupt operators', async () => {
   assert.equal(operator('192.168.1.8').requests.length, 0);
   for (const change of [
@@ -98,6 +107,9 @@ test('offline, disabled, stale, malformed or untrusted offers never interrupt op
     {latest: offer.current}, {latest: '2026.12.21.2'}, {current: 'not-a-version'}, {latest: '70000.1.1'},
     {url: 'http://www.pptfinder.eu'}, {url: 'https://www.pptfinder.ro.invalid/'},
     {url: 'https://github.com/someone/else/releases/latest'}, {url: 'javascript:alert(1)'},
+    {url: 'https://www.pptfinder.ro/downloads/PPT-Finder-Setup.exe'},
+    {url: offer.url.replace(offer.latest, '2.0.0')}, {url: offer.url.replace('Setup.exe', 'Other.exe')},
+    {url: offer.url + '?extra=true'},
     {url: 'https://name@www.pptfinder.ro'}, {url: 'https://www.pptfinder.eu:8181'}
   ]) {
     const {requests, get, dialog} = operator();

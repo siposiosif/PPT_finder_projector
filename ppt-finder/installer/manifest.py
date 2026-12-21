@@ -14,19 +14,20 @@ INSTALLER = 'PPT-Finder-Setup.exe'
 def create_manifest(directory):
     import win32api
     version = (ROOT / 'ppt-finder' / 'VERSION').read_text('ascii').strip()
-    if not re.fullmatch(r'[0-9]{1,5}(?:\.[0-9]{1,5}){3}', version):
-        raise ValueError('Expected a stable four-part version in Git')
+    if not re.fullmatch(r'[0-9]{1,5}(?:\.[0-9]{1,5}){2,3}', version):
+        raise ValueError('Expected a stable three- or four-part version in Git')
+    fixed_version = version + '.0' if version.count('.') == 2 else version
     setup = directory / INSTALLER
     info = win32api.GetFileVersionInfo(str(setup), '\\')
     ms, ls = info['FileVersionMS'], info['FileVersionLS']
-    if version != f'{ms >> 16}.{ms & 65535}.{ls >> 16}.{ls & 65535}':
+    if fixed_version != f'{ms >> 16}.{ms & 65535}.{ls >> 16}.{ls & 65535}':
         raise ValueError('Setup and the Git version differ. Rebuild the installer first.')
     with setup.open('rb') as stream:
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
     metadata = {
         'version': version,
         'tag': version,
-        'download': '/downloads/' + INSTALLER,
+        'download': f'https://github.com/siposiosif/PPT_finder_projector/releases/download/{version}/{INSTALLER}',
         'bytes': setup.stat().st_size,
         'sha256': digest,
     }

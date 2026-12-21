@@ -245,6 +245,23 @@ sealed class WindowsIntegration : IIntegration
     internal readonly bool Managed;
     public bool Committed { get; private set; }
 
+    static Version FixedVersion(string text)
+    {
+        var value = new Version(text);
+        return value.Revision < 0 && value.Build >= 0
+            ? new Version(value.Major, value.Minor, value.Build, 0) : value;
+    }
+
+    internal static bool IsDowngrade(string installed, string requested)
+    {
+        var current = FixedVersion(installed);
+        var target = FixedVersion(requested);
+        // The last date-numbered development build was the predecessor of 2.1.0.
+        if (current == new Version(2026, 12, 21, 2) && target >= new Version(2, 1, 0, 0))
+            return false;
+        return current > target;
+    }
+
     public WindowsIntegration(string root, bool removing)
     {
         this.root = root;
@@ -260,7 +277,7 @@ sealed class WindowsIntegration : IIntegration
                         @"PPT_Finder.exe"" --unregister", StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException(Texts.T("A different installation is already registered.",
                         "Există deja o altă instalare înregistrată."));
-                if (Managed && !removing && new Version((string)key.GetValue("DisplayVersion")) > new Version(Payload.Version))
+                if (Managed && !removing && IsDowngrade((string)key.GetValue("DisplayVersion"), Payload.Version))
                     throw new InvalidOperationException(Texts.T("A newer version is already installed.",
                         "Este instalată deja o versiune mai nouă."));
             }

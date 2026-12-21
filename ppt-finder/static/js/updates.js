@@ -17,12 +17,9 @@
     if (Math.max(...current, ...next) > 65535) return null;
     const difference = [0, 1, 2, 3].map(i => (next[i] || 0) - (current[i] || 0)).find(n => n !== 0);
     if (!(difference > 0)) return null;
-    let url;
-    try { url = new URL(data.url); } catch { return null; }
-    if (url.protocol !== 'https:' || url.username || url.password || url.port) return null;
-    if (['www.pptfinder.ro', 'www.pptfinder.eu'].includes(url.hostname)) return url;
-    if (url.hostname === 'github.com' && url.pathname.startsWith('/siposiosif/PPT_finder_projector/releases/')) return url;
-    return null;
+    const expected = 'https://github.com/siposiosif/PPT_finder_projector/releases/download/' +
+      data.latest + '/PPT-Finder-Setup.exe';
+    return data.url === expected ? new URL(expected) : null;
   }
 
   function status(message) {

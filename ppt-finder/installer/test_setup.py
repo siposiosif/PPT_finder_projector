@@ -1,4 +1,5 @@
 """Windows-only smoke checks. No registration, user app launches or system installs."""
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -6,6 +7,7 @@ import tempfile
 import unittest
 
 import build
+import manifest
 
 
 @unittest.skipUnless(sys.platform == "win32", "Setup runs on Windows")
@@ -14,6 +16,28 @@ class SetupTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(dir=build.HERE)
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name).resolve()
+
+    def test_three_part_release_label_and_fixed_windows_fields(self):
+        import win32api
+        from unittest.mock import patch
+        for name in build.FILES[:-1]:
+            (self.folder / name).write_bytes(b"example")
+        version = "2.1.0"
+        setup = build.build(self.folder, self.folder / "out", version, verify_version=False)
+        info = win32api.GetFileVersionInfo(str(setup), "\\")
+        self.assertEqual((info["FileVersionMS"], info["FileVersionLS"]), (2 << 16 | 1, 0))
+        lang, codepage = win32api.GetFileVersionInfo(str(setup), r"\VarFileInfo\Translation")[0]
+        for field in ("FileVersion", "ProductVersion"):
+            key = rf"\StringFileInfo\{lang:04x}{codepage:04x}\{field}"
+            self.assertEqual(win32api.GetFileVersionInfo(str(setup), key), version)
+        (self.folder / "ppt-finder").mkdir()
+        (self.folder / "ppt-finder" / "VERSION").write_text(version)
+        with patch.object(manifest, "ROOT", self.folder):
+            data = json.loads(manifest.create_manifest(setup.parent).read_bytes())
+        self.assertEqual(data["tag"], version)
+        self.assertEqual(data["version"], version)
+        self.assertEqual(data["download"],
+                         "https://github.com/siposiosif/PPT_finder_projector/releases/download/2.1.0/PPT-Finder-Setup.exe")
 
     def test_artifact_is_allowlisted_and_checks_every_file(self):
         for name in build.FILES[:-1]:

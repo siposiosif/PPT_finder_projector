@@ -5,8 +5,10 @@ from pathlib import Path
 # The app, installer and website manifest all use the same Git version.
 version = Path('VERSION').read_text(encoding='ascii').strip()
 parts = tuple(map(int, version.split('.')))
-if len(parts) != 4 or not all(0 <= n <= 65535 for n in parts):
-    raise ValueError('VERSION must contain four numbers between 0 and 65535')
+if len(parts) not in (3, 4) or not all(0 <= n <= 65535 for n in parts):
+    raise ValueError('VERSION must contain three or four numbers between 0 and 65535')
+# Windows fixed file metadata always has four fields, even for a three-part tag.
+parts += (0,) * (4 - len(parts))
 version_file = Path('.build/windows_version.txt')
 version_file.parent.mkdir(exist_ok=True)
 version_file.write_text(Path('windows_version.txt').read_text(encoding='utf-8')

@@ -29,10 +29,11 @@ def compiler():
 
 def build(release, output, version, *, verify_version=True):
     """Never traverse release/, which also contains user indexes and model caches."""
-    if not re.fullmatch(r"\d+\.\d+\.\d+\.\d+", version) or any(
+    if not re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,5}){2,3}", version) or any(
         int(component) > 65534 for component in version.split(".")
     ):
         raise ValueError(f"Invalid Windows version {version!r}")
+    fixed_version = version + ".0" if version.count(".") == 2 else version
     files = {name: release / name for name in FILES[:-1]}
     if not files["Ghid_PPT_Finder_RO.docx"].exists():
         del files["Ghid_PPT_Finder_RO.docx"]
@@ -46,7 +47,7 @@ def build(release, output, version, *, verify_version=True):
         meta = win32api.GetFileVersionInfo(str(files["PPT_Finder.exe"]), "\\")
         ms, ls = meta["ProductVersionMS"], meta["ProductVersionLS"]
         actual = f"{ms >> 16}.{ms & 65535}.{ls >> 16}.{ls & 65535}"
-        if actual != version:
+        if actual != fixed_version:
             raise ValueError(f"Rebuild PPT_Finder.exe first. Its product version is {actual}, expected {version}.")
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as temp:
@@ -71,7 +72,8 @@ def build(release, output, version, *, verify_version=True):
             '[assembly: AssemblyTitle("PPT Finder Setup")]\n'
             '[assembly: AssemblyProduct("PPT Finder")]\n'
             f'[assembly: AssemblyFileVersion("{version}")]\n'
-            f'[assembly: AssemblyVersion("{version}")]\n'
+            f'[assembly: AssemblyInformationalVersion("{version}")]\n'
+            f'[assembly: AssemblyVersion("{fixed_version}")]\n'
             "static class Payload {\n"
             f'    internal const string Version = "{version}";\n'
             f"    internal const int Prefix = {PREFIX};\n"

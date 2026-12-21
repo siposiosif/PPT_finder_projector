@@ -33,6 +33,12 @@ sealed class Smoke : IIntegration
 
     public static void Main()
     {
+        if (WindowsIntegration.IsDowngrade("2026.12.21.2", "2.1.0")
+            || WindowsIntegration.IsDowngrade("2.1.0.0", "2.1.0")
+            || !WindowsIntegration.IsDowngrade("2.1.0.1", "2.1.0")
+            || !WindowsIntegration.IsDowngrade("2.1.1", "2.1.0")
+            || !WindowsIntegration.IsDowngrade("2026.12.21.3", "2.1.0"))
+            throw new Exception("Release downgrade guard failed");
         string payload = Path.GetFullPath("test.bin"), root = Path.GetFullPath("test app");
         var fake = new Smoke();
         var package = new Package(payload, root, fake);
