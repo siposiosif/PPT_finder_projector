@@ -1,24 +1,29 @@
 <div align="center">
 
-# 📽️ PPT Finder & Live Presentation Suite · v2.1.0
+# 📽️ PPT Finder & Live Presentation Suite · v2.1.1
 
-[![Release 2.1.0](https://img.shields.io/badge/Release-v2.1.0-6D28D9?style=flat-square&logo=github&logoColor=white)](https://github.com/siposiosif/PPT_finder_projector/releases/tag/2.1.0)
+[![Release 2.1.1](https://img.shields.io/badge/Release-v2.1.1-6D28D9?style=flat-square&logo=github&logoColor=white)](https://github.com/siposiosif/PPT_finder_projector/releases/tag/2.1.1)
 ![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square)
 ![Optional NVIDIA CUDA support for voice](https://img.shields.io/badge/Voice-NVIDIA%20CUDA-568000?style=flat-square&logo=nvidia&logoColor=white)
-[![MIT License](https://img.shields.io/badge/License-MIT-D97706?style=flat-square)](https://github.com/siposiosif/PPT_finder_projector/blob/2.1.0/LICENSE)
+[![MIT License](https://img.shields.io/badge/License-MIT-D97706?style=flat-square)](https://github.com/siposiosif/PPT_finder_projector/blob/2.1.1/LICENSE)
 
 **Cântări, Biblie și proiecție într-o singură aplicație pentru Windows.**<br>
 Songs, Scripture and live projection in one Windows app.
 
-[![Descarcă pentru Windows · Download for Windows](https://img.shields.io/badge/Download%20for%20Windows-1.95%20GB-078653?style=for-the-badge&logo=github&logoColor=white)](https://github.com/siposiosif/PPT_finder_projector/releases/download/2.1.0/PPT-Finder-Setup.exe)
+[![Descarcă pentru Windows · Download for Windows](https://img.shields.io/badge/Download%20for%20Windows-1.95%20GB-078653?style=for-the-badge&logo=github&logoColor=white)](https://github.com/siposiosif/PPT_finder_projector/releases/download/2.1.1/PPT-Finder-Setup.exe)
 
-**[⬇️ Descarcă PPT-Finder-Setup.exe](https://github.com/siposiosif/PPT_finder_projector/releases/download/2.1.0/PPT-Finder-Setup.exe)** · [Ghid în română](https://github.com/siposiosif/PPT_finder_projector/blob/2.1.0/README_RO.txt) · [English guide](https://github.com/siposiosif/PPT_finder_projector/blob/2.1.0/README.md)
+**[⬇️ Descarcă PPT-Finder-Setup.exe](https://github.com/siposiosif/PPT_finder_projector/releases/download/2.1.1/PPT-Finder-Setup.exe)** · [Ghid în română](https://github.com/siposiosif/PPT_finder_projector/blob/2.1.1/README_RO.txt) · [English guide](#english)
 
 </div>
 
 ---
 
-## 🇷🇴 Noutăți în 2.1.0
+## 🇷🇴 Noutăți în 2.1.1
+
+- **Schimbarea modelului vocal.** Oprește microfonul sau pune redarea pe pauză, alege un model și apasă **Folosește modelul**. Când apare **GPU pregătit**, poți porni din nou transcrierea. Dacă încărcarea eșuează, aplicația încearcă să păstreze sau să reîncarce modelul anterior.
+- **Descărcări de pe Hugging Face.** Lipește un link către pagina modelului sau un ID precum `openai/whisper-small` și apasă **Instalează / adaugă**. Aplicația descarcă fișierele necesare pentru un singur format de model. După descărcare, poți folosi modelul și fără internet.
+
+### Funcțiile introduse în 2.1.0
 
 **Știi doar câteva cuvinte dintr-o strofă?** Scrie-le și apasă **Enter**. Dacă două prezentări au același titlu, vezi acum din ce folder provine fiecare. Alege varianta potrivită cu **↑** sau **↓** și apasă din nou **Enter** ca să o deschizi.
 
@@ -30,16 +35,23 @@ Songs, Scripture and live projection in one Windows app.
 
 ### 🚀 Instalare și actualizare
 
-1. Închide PPT Finder, rulează **PPT-Finder-Setup.exe** și apasă **Instalează**.
+1. Închide PPT Finder, rulează **PPT-Finder-Setup.exe** și apasă **Instalează** sau **Actualizează**.
 2. Deschide **PPT Finder** din meniul **Start**. Dacă folosești deja versiunea instalată, îți păstrezi setările și modelele vocale descărcate.
 3. La prima utilizare, adaugă folderele cu prezentări în **Setări** și apasă **Reindexează Toate Fișierele**.
 
 > **Important pentru utilizatorii versiunii `2026.12.21.2`**<br>
-> Instalează manual versiunea 2.1.0 o singură dată. Dacă treci de la o copie portabilă, transferă manual setările și indexul.
+> Instalează manual versiunea 2.1.1 o singură dată. Dacă treci de la o copie portabilă, transferă manual setările și indexul.
 
 ---
 
-## 🇬🇧 What’s new in 2.1.0
+<a id="english"></a>
+
+## 🇬🇧 What’s new in 2.1.1
+
+- **Voice model switching.** Stop the microphone or pause playback, choose a model, and select **Use model**. When **GPU ready** appears, you can start transcription again. If loading fails, PPT Finder keeps the previous model available or tries to reload it.
+- **Hugging Face downloads.** Paste a model page link or an ID such as `openai/whisper-small` and select **Install / add**. PPT Finder downloads one compatible model format and reuses complete cached files offline. [Voice setup and diagnostics](ppt-finder/app/voice/README.md)
+
+### Features introduced in 2.1.0
 
 **Only remember a line from the chorus?** Type it and press **Enter**. When two presentations share a title, the highlighted folder name tells you which version you’ve found. Pick one with **↑** or **↓** and press **Enter** again to open it.
 
@@ -56,7 +68,7 @@ Songs, Scripture and live projection in one Windows app.
 3. On first use, add your presentation folders in **Settings** and select **Reindex**.
 
 > **Upgrading from build `2026.12.21.2`?**<br>
-> Run the 2.1.0 installer manually once. If you’re moving from a portable copy, transfer your settings and index manually.
+> Run the 2.1.1 installer manually once. If you’re moving from a portable copy, transfer your settings and index manually.
 
 ---
 
@@ -125,12 +137,12 @@ flowchart TD
 <details>
 <summary><strong>🔍 Verificarea fișierului · Installer verification</strong></summary>
 
-**PPT-Finder-Setup.exe** · 1,952,198,966 bytes · Nesemnat digital / Unsigned installer
+**PPT-Finder-Setup.exe** · 1,952,202,195 bytes · Nesemnat digital / Unsigned installer
 
 **SHA-256**
 
 ```text
-43f91a93f19d7762b5f9d33f6be8266a90308e2063119024e58df069170693de
+446f91f06a5d42ae2983e1dd13c0ba30b3f385853d7fcf8806480b179f164930
 ```
 
 **PowerShell** · Din folderul de descărcare / From the download folder
@@ -145,6 +157,6 @@ Get-FileHash -LiteralPath .\PPT-Finder-Setup.exe -Algorithm SHA256
 
 <div align="center">
 
-**[📋 Modificări · Full changelog](https://github.com/siposiosif/PPT_finder_projector/compare/2.0.0...2.1.0)** &nbsp; · &nbsp; **[💬 Feedback](https://github.com/siposiosif/PPT_finder_projector/issues)** &nbsp; · &nbsp; **[📄 MIT License](https://github.com/siposiosif/PPT_finder_projector/blob/2.1.0/LICENSE)**
+**[📋 Modificări · Full changelog](https://github.com/siposiosif/PPT_finder_projector/compare/2.1.0...2.1.1)** &nbsp; · &nbsp; **[💬 Feedback](https://github.com/siposiosif/PPT_finder_projector/issues)** &nbsp; · &nbsp; **[📄 MIT License](https://github.com/siposiosif/PPT_finder_projector/blob/2.1.1/LICENSE)**
 
 </div>
