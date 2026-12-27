@@ -57,7 +57,9 @@ let connecting = false;
 let stopping = false;
 let finishPromise = null;
 let connectionTimer = null;
-let serverReady = false;
+let modelState = "loading";
+let installingModel = false;
+let statusGeneration = 0;
 let statusTimer = null;
 let statusInitialized = false;
 let sampleBusy = false;
@@ -77,7 +79,6 @@ let playbackWasPlayingBeforeSeek = false;
 let playbackSearchChunks = [];
 let settingsLoaded = false;
 let settingsSaveTimer = null;
-let modelLoading = false;
 const bibleMatches = new Map();
 
 function setSystemState(kind, text) {
@@ -189,9 +190,20 @@ function updateAudioSettingLabels() {
   ui.playbackAnalysisLabel.textContent = "GPU / SEGMENTE PE TĂCERE";
 }
 
-function renderModelOptions(config) {
-  const models = Array.isArray(config.models) ? config.models : [];
-  const selected = config.selected || config.active;
+function updateControls() {
+  const ready = modelState === "ready";
+  const busy = connecting || stopping || sampleBusy;
+  const canChangeModel = (ready || modelState === "error") && !installingModel;
+  const audioActive = busy || recording || !!playbackSocket;
+  ui.recordButton.disabled = !ready || busy;
+  ui.youtubeForm.querySelector("button").disabled = !ready || busy || recording;
+  ui.modelSelect.disabled = !canChangeModel || !ui.modelSelect.options.length;
+  ui.modelApplyButton.disabled = ui.modelSelect.disabled || audioActive;
+  ui.modelInstallInput.disabled = !canChangeModel || audioActive;
+  ui.modelInstallForm.querySelector("button").disabled = ui.modelInstallInput.disabled;
+}
+
+function renderModelOptions(models, selected) {
   ui.modelSelect.replaceChildren(...models.map((model) => {
     const option = document.createElement("option");
     option.value = model.id;
@@ -199,39 +211,34 @@ function renderModelOptions(config) {
     if (model.id === selected) option.selected = true;
     return option;
   }));
-  modelLoading = config.loading === true;
-  ui.modelSelect.disabled = !models.length || modelLoading;
-  ui.modelApplyButton.disabled = !models.length || modelLoading || recording || connecting || stopping || sampleBusy;
-  if (modelLoading) {
-    setModelManagerStatus("Modelul se încarcă pe GPU. Așteaptă confirmarea.", "warning");
-  } else if (config.selected === config.active) {
-    setModelManagerStatus("Modelul curent este activ.", "ready");
-  } else {
-    setModelManagerStatus("Alege un model și apasă Folosește modelul. Se schimbă live, fără restart.", "warning");
-  }
+  updateControls();
 }
 
 async function loadModels() {
   try {
-    const response = await fetch("/api/models", {cache: "no-store"});
+    const response = await fetch("/api/models", {signal: AbortSignal.timeout(5000), cache: "no-store"});
     if (!response.ok) throw new Error("Lista de modele nu poate fi citită.");
-    renderModelOptions(await response.json());
+    const config = await response.json();
+    // An install can return a newer list while this request is in flight.
+    if (!ui.modelSelect.options.length) renderModelOptions(config.models, config.selected || config.active);
   } catch (error) {
-    setModelManagerStatus(error.message || "Lista de modele nu poate fi citită.", "error");
+    if (!ui.modelSelect.options.length && !installingModel) {
+      setModelManagerStatus(error.message || "Lista de modele nu poate fi citită.", "error");
+    }
   }
 }
 
 async function selectModel() {
   const model = ui.modelSelect.value;
-  if (!model) return;
-  ui.modelApplyButton.disabled = true;
-  ui.modelSelect.disabled = true;
-  serverReady = false;
-  modelLoading = true;
-  ui.recordButton.disabled = true;
-  ui.youtubeForm.querySelector("button").disabled = true;
+  if (!model || ui.modelApplyButton.disabled) return;
+  // A poll started before this switch must never re-enable the old model.
+  window.clearTimeout(statusTimer);
+  statusGeneration++;
+  modelState = "loading";
+  updateControls();
   setModelManagerStatus("Se încarcă modelul selectat pe GPU. Așteaptă confirmarea înainte de microfon.", "warning");
-  setStatus("Schimbare model", "Modelul vocal se încarcă live. Microfonul va porni după confirmare.");
+  setSystemState("", "Modelul se încarcă…");
+  setStatus("Schimbare model", "După încărcarea modelului poți porni microfonul.");
   try {
     const response = await fetch("/api/models/select", {
       method: "POST",
@@ -241,28 +248,21 @@ async function selectModel() {
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(payload.detail || "Modelul nu a putut fi selectat.");
     setModelManagerStatus(`Model activ: ${payload.active || model}`, "ready");
-    serverReady = true;
-    modelLoading = false;
-    await loadModels();
-    await loadStatus();
   } catch (error) {
-    serverReady = false;
-    modelLoading = false;
     setModelManagerStatus(error.message || "Modelul nu a putut fi selectat.", "error");
-    await loadStatus();
   } finally {
-    ui.modelSelect.disabled = !ui.modelSelect.options.length || modelLoading;
-    ui.modelApplyButton.disabled = modelLoading || recording || connecting || stopping || sampleBusy || !ui.modelSelect.options.length;
+    // The previous model may be ready even when the requested load failed.
+    await loadStatus();
+    if (modelState === "ready") ui.modelSelect.value = ui.modelValue.textContent;
   }
 }
 
 async function installModel(event) {
   event.preventDefault();
   const model = ui.modelInstallInput.value.trim();
-  if (!model) return;
-  const button = ui.modelInstallForm.querySelector("button");
-  button.disabled = true;
-  ui.modelInstallInput.disabled = true;
+  if (!model || ui.modelInstallInput.disabled) return;
+  installingModel = true;
+  updateControls();
   setModelManagerStatus("Se instalează sau se verifică modelul. Poate dura câteva minute la prima descărcare.", "warning");
   try {
     const response = await fetch("/api/models/install", {
@@ -272,14 +272,14 @@ async function installModel(event) {
     });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(payload.detail || "Modelul nu a putut fi instalat.");
+    renderModelOptions(payload.models, payload.model);
     ui.modelInstallInput.value = "";
-    setModelManagerStatus("Model adăugat în listă. Alege-l din meniu și apasă Folosește modelul.", "ready");
-    await loadModels();
+    setModelManagerStatus("Model adăugat în listă. Apasă „Folosește modelul” pentru a-l activa.", "ready");
   } catch (error) {
     setModelManagerStatus(error.message, "error");
   } finally {
-    button.disabled = false;
-    ui.modelInstallInput.disabled = false;
+    installingModel = false;
+    updateControls();
   }
 }
 
@@ -344,8 +344,7 @@ async function searchBible(text, playbackContext) {
 function setTestBusy(busy, sourceName = "") {
   sampleBusy = busy;
   ui.testSource.classList.toggle("busy", busy);
-  ui.recordButton.disabled = busy || !serverReady;
-  ui.youtubeForm.querySelector("button").disabled = busy || recording || !serverReady;
+  updateControls();
   if (busy) {
     setStatus("Procesează eșantionul", `${sourceName} este transcris pe GPU.`);
     setSystemState("", "Transcriere în curs…");
@@ -449,11 +448,12 @@ function stopPlaybackTranscription(flush = true) {
     activeSocket.close();
   }
   playbackSocket = null;
+  updateControls();
 }
 
 async function startPlaybackTranscription() {
   if (!ui.audioPlayback.src) return;
-  if (!serverReady || sampleBusy || recording || connecting || stopping) {
+  if (modelState !== "ready" || sampleBusy || recording || connecting || stopping) {
     ui.audioPlayback.pause();
     setStatus("Redare în așteptare", "Oprește sesiunea activă și așteaptă ca modelul vocal să fie pregătit.");
     return;
@@ -465,7 +465,7 @@ async function startPlaybackTranscription() {
     setStatus("Redare indisponibilă", error.message || "Sunetul nu poate fi conectat la transcriere.");
     return;
   }
-  if (ui.audioPlayback.paused || recording || connecting || stopping || !serverReady) return;
+  if (ui.audioPlayback.paused || recording || connecting || stopping || modelState !== "ready") return;
 
   stopPlaybackTranscription(false);
   const generation = ++playbackGeneration;
@@ -483,6 +483,7 @@ async function startPlaybackTranscription() {
   const socket = new WebSocket(`${protocol}//${location.host}/ws/playback-transcribe`);
   socket.binaryType = "arraybuffer";
   playbackSocket = socket;
+  updateControls();
   ui.playbackAnalysis.classList.add("active");
   const chunkSeconds = Number(ui.playbackSeconds.value);
   const silenceSeconds = Number(ui.playbackSilence.value);
@@ -531,6 +532,7 @@ async function startPlaybackTranscription() {
   socket.addEventListener("close", () => {
     if (generation !== playbackGeneration) return;
     if (playbackSocket === socket) playbackSocket = null;
+    updateControls();
     ui.playbackAnalysis.classList.remove("active");
     if (ui.audioPlayback.paused && !ui.audioPlayback.ended) {
       ui.playbackAnalysisStatus.textContent = "Pauză · apasă redare pentru a continua cu un segment nou.";
@@ -555,7 +557,7 @@ function applySampleResult(result) {
 }
 
 async function transcribeSample(url, options, sourceName) {
-  if (!serverReady || sampleBusy) return;
+  if (modelState !== "ready" || sampleBusy) return;
   if (recording || connecting || stopping) await finishStop();
   if (!ui.audioPlayback.paused) ui.audioPlayback.pause();
   stopPlaybackTranscription(false);
@@ -571,7 +573,6 @@ async function transcribeSample(url, options, sourceName) {
     setStatus("Nu pot transcrie", error.message);
   } finally {
     setTestBusy(false);
-    ui.recordButton.disabled = !serverReady;
   }
 }
 
@@ -645,11 +646,11 @@ function drawWaveform() {
 }
 
 async function startRecording() {
-  if (recording || connecting || stopping || !serverReady || sampleBusy) return;
+  if (recording || connecting || stopping || modelState !== "ready" || sampleBusy) return;
   connecting = true;
   if (!ui.audioPlayback.paused) ui.audioPlayback.pause();
   stopPlaybackTranscription(false);
-  ui.recordButton.disabled = true;
+  updateControls();
   setStatus("Conectare", "Se solicită accesul la microfon.");
 
   try {
@@ -661,7 +662,7 @@ async function startRecording() {
         autoGainControl: true,
       },
     });
-    if (!connecting || !serverReady) {
+    if (!connecting || modelState !== "ready") {
       await releaseAudio();
       return;
     }
@@ -669,7 +670,7 @@ async function startRecording() {
     audioContext = new AudioContext({ latencyHint: "interactive" });
     await audioContext.resume();
     await audioContext.audioWorklet.addModule("/audio-worklet.js?v=2");
-    if (!connecting || !serverReady || !audioContext || !stream) {
+    if (!connecting || modelState !== "ready" || !audioContext || !stream) {
       await releaseAudio();
       return;
     }
@@ -710,11 +711,10 @@ async function startRecording() {
         captureSocket.send(event.data.buffer);
       };
       recording = true;
-      ui.recordButton.disabled = false;
+      updateControls();
       ui.recordButton.classList.add("recording");
       ui.recordLabel.textContent = "Oprește microfonul";
       ui.youtubeUrl.disabled = true;
-      ui.youtubeForm.querySelector("button").disabled = true;
       setSystemState("ready", "GPU și microfon active");
       setStatus("Ascultă", `Microfon live · ${liveSettings.max_segment_seconds}s max · pauză ${liveSettings.silence_seconds.toFixed(2)}s · prag ${liveSettings.voice_threshold.toFixed(3)}.`);
       startSessionClock();
@@ -763,7 +763,7 @@ function stopRecording() {
   if (!recording || stopping) return;
   stopping = true;
   stream?.getTracks().forEach((track) => track.stop());
-  ui.recordButton.disabled = true;
+  updateControls();
   setStatus("Finalizează", "Ultimele cuvinte sunt procesate.");
   if (socket?.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify({ type: "stop" }));
@@ -792,39 +792,43 @@ async function completeStop(errorDetail) {
   await releaseAudio();
   stopping = false;
   stopSessionClock();
-  ui.recordButton.disabled = !serverReady || sampleBusy;
+  updateControls();
   ui.recordButton.classList.remove("recording");
   ui.recordLabel.textContent = "Pornește microfonul";
   ui.audioFile.disabled = false;
   ui.youtubeUrl.disabled = false;
-  ui.youtubeForm.querySelector("button").disabled = !serverReady || sampleBusy;
   ui.listeningLabel.textContent = "MICROFON OPRIT";
   ui.listeningLabel.classList.remove("active");
   if (errorDetail) {
     setSystemState("error", "Sesiune oprită");
     setStatus("Transcriere oprită", errorDetail);
   } else {
-    setSystemState(serverReady ? "ready" : "", serverReady ? "GPU pregătit" : "Server indisponibil");
+    const ready = modelState === "ready";
+    setSystemState(ready ? "ready" : "", ready ? "GPU pregătit" : "Server indisponibil");
     setStatus("În așteptare", "Pornește microfonul pentru o sesiune nouă.");
   }
 }
 
 async function loadStatus() {
   window.clearTimeout(statusTimer);
-  const wasReady = serverReady;
+  const generation = statusGeneration;
+  const wasReady = modelState === "ready";
   try {
     const response = await fetch("/api/status", { signal: AbortSignal.timeout(5000), cache: "no-store" });
     if (!response.ok) throw new Error("Server indisponibil");
     const status = await response.json();
+    if (generation !== statusGeneration) return;
     if (status.service !== "romanian-realtime-asr") throw new Error("Alt serviciu folosește portul aplicației vocale.");
-    serverReady = status.ready === true;
+    // Only the live status determines readiness. /api/models can be stale.
+    const ready = status.ready === true;
+    modelState = ready ? "ready" : status.state === "error" ? "error" : "loading";
     if (!settingsLoaded && status.settings) {
       applyVoiceSettings(status.settings);
       settingsLoaded = true;
     }
     ui.gpuValue.textContent = status.gpu?.replace("NVIDIA GeForce ", "") || "CUDA";
     ui.modelValue.textContent = status.model || "model ASR local";
-    if (!serverReady) {
+    if (!ready) {
       if (recording || connecting) await finishStop(status.error || "Modelul vocal nu este pregătit.");
       setSystemState(status.state === "error" ? "error" : "", status.state === "error" ? "Model indisponibil" : "Modelul se încarcă…");
       setStatus(status.state === "error" ? "Pornire nereușită" : "Pregătire GPU", status.error || "Așteaptă încărcarea modelului. PPT Finder funcționează independent.");
@@ -832,25 +836,29 @@ async function loadStatus() {
       setSystemState("ready", "GPU pregătit");
       setStatus("În așteptare", "Pornește microfonul pentru a începe.");
     }
-    ui.recordButton.disabled = !serverReady || connecting || stopping || sampleBusy;
-    ui.youtubeForm.querySelector("button").disabled = !serverReady || recording || connecting || stopping || sampleBusy;
-    ui.modelApplyButton.disabled = modelLoading || recording || connecting || stopping || sampleBusy || !ui.modelSelect.options.length;
-    if (serverReady && !statusInitialized && status.sample) {
+    updateControls();
+    if (!ui.modelSelect.options.length) await loadModels();
+    if (generation !== statusGeneration) return;
+    if (ready && !statusInitialized && status.sample) {
       showPlaybackSource(status.sample.audio_url, status.sample.name);
       const previousResponse = await fetch("/api/last-sample-result", { signal: AbortSignal.timeout(5000) });
-      if (previousResponse.ok) applySampleResult(await previousResponse.json());
+      if (previousResponse.ok) {
+        const previousResult = await previousResponse.json();
+        if (generation === statusGeneration) applySampleResult(previousResult);
+      }
     }
-    if (serverReady) statusInitialized = true;
+    if (ready && generation === statusGeneration) statusInitialized = true;
   } catch (error) {
-    serverReady = false;
+    if (generation !== statusGeneration) return;
+    modelState = "offline";
     if (recording || connecting) await finishStop("Conexiunea la aplicația vocală s-a pierdut. Textul afișat a fost păstrat.");
-    ui.recordButton.disabled = true;
-    ui.youtubeForm.querySelector("button").disabled = true;
-    ui.modelApplyButton.disabled = true;
+    updateControls();
     setSystemState("error", "Server indisponibil");
     setStatus("Deconectat", "Pornește din nou aplicația vocală. Reconectarea se verifică automat.");
   } finally {
-    statusTimer = window.setTimeout(loadStatus, serverReady ? 10000 : 2500);
+    if (generation === statusGeneration) {
+      statusTimer = window.setTimeout(loadStatus, modelState === "ready" ? 10000 : 2500);
+    }
   }
 }
 
@@ -962,5 +970,5 @@ window.addEventListener("beforeunload", () => {
 });
 
 loadVoiceSettings();
-loadModels();
+updateControls();
 loadStatus();

@@ -114,8 +114,9 @@ class GpuTranscriber:
                 generated = self.model.generate(input_features, attention_mask=attention_mask)
                 token_ids = generated.sequences
             else:
-                input_values = inputs.input_values.to(self.device, dtype=self.dtype)
-                logits = self.model(input_values).logits
+                # CTC processors can produce waveform samples or input features.
+                # BatchFeature.to preserves integer attention masks.
+                logits = self.model(**inputs.to(device=self.device, dtype=self.dtype)).logits
                 token_ids = torch.argmax(logits, dim=-1)
         torch.cuda.synchronize()
         elapsed = time.perf_counter() - started

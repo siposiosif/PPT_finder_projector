@@ -30,10 +30,10 @@ import yt_dlp
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from huggingface_hub import snapshot_download
 from pydantic import BaseModel, Field
 
 from app.core.bible_numbers import CHAPTER_MARKER_RE, NUMBER_ALIASES, VERSE_MARKER_RE
+from .model_store import model_reference, resolve_model
 from .realtime_asr import (
     MODEL_ID,
     MODEL_SAMPLE_RATE,
@@ -116,7 +116,12 @@ def read_model_config() -> dict[str, Any]:
 
 def write_model_config(config: dict[str, Any]) -> None:
     MODEL_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    MODEL_CONFIG_PATH.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary = MODEL_CONFIG_PATH.with_suffix(".tmp")
+    try:
+        temporary.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary.replace(MODEL_CONFIG_PATH)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def model_label(model_id: str) -> str:
@@ -138,7 +143,7 @@ def normalize_model_config(config: dict[str, Any]) -> dict[str, Any]:
             "label": str(item.get("label") or model_label(model_id)).strip()[:120],
             "source": str(item.get("source") or "custom").strip()[:40],
             "note": str(item.get("note") or "").strip()[:400],
-            "installed": bool(item.get("installed")) or item.get("source") in {"preset", "local"},
+            "installed": bool(item.get("installed")) or item.get("source") == "local",
         }
     if selected not in models:
         models[selected] = {
@@ -199,9 +204,83 @@ def write_voice_settings(settings: dict[str, Any]) -> dict[str, float]:
 
 
 def load_transcriber(model_name: str):
+    # Release the previous checkpoint on the same worker as inference. Both
+    # models may not fit in VRAM at once.
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
     transcriber = GpuTranscriber(model_name, fp16=True)
     warmup = transcriber.warm_up()
     return transcriber, warmup, torch.cuda.get_device_name(0)
+
+
+def start_activation(model_id: str, *, save: bool = False) -> asyncio.Task:
+    # Reserve the GPU synchronously before another request can be accepted.
+    # The server owns the task, even if the requesting tab is closed.
+    app.state.model_state = "loading"
+    app.state.startup_error = None
+    app.state.activation = asyncio.create_task(activate_model(model_id, save=save))
+    return app.state.activation
+
+
+async def activate_model(model_id: str, *, save: bool) -> str | None:
+    """Keep the old model until the new files are ready, and recover on failure."""
+    state = app.state
+    previous_path = state.model_path
+    loop = asyncio.get_running_loop()
+
+    async def load(path: str) -> None:
+        state.transcriber = None
+        transcriber, warmup, gpu = await loop.run_in_executor(state.gpu_executor, load_transcriber, path)
+        state.transcriber = transcriber
+        state.warmup_seconds = warmup.inference_seconds
+        state.gpu_name = gpu
+
+    try:
+        # A first launch on a PC without CUDA must not fetch gigabytes of
+        # unused weights. Explicit /install requests still work on those PCs.
+        if not await loop.run_in_executor(state.gpu_executor, torch.cuda.is_available):
+            raise RuntimeError("Recunoașterea vocală necesită o placă NVIDIA cu CUDA disponibilă.")
+        # A download can take minutes. Keep status and the UI responsive.
+        path = await asyncio.to_thread(resolve_model, model_id)
+        await load(path)
+        state.model_path = path
+        state.model_name = model_id
+        state.last_sample_result = None
+        state.model_state = "ready"
+        logger.info("Voice model %s ready on %s", model_id, state.gpu_name)
+    except Exception as error:
+        logger.exception("Could not activate voice model %s", model_id)
+        detail = f"Modelul nu a putut fi încărcat: {error}"
+    else:
+        if save:
+            # Merge models added by another tab while the checkpoint loaded.
+            try:
+                config = normalize_model_config(read_model_config())
+                config["selected"] = model_id
+                for item in config["models"]:
+                    if item["id"] == model_id:
+                        item["installed"] = True
+                write_model_config(config)
+            except OSError:
+                logger.exception("Could not save the selected voice model")
+                return "Modelul este activ, dar selecția nu a putut fi salvată pentru următoarea pornire."
+        return None
+
+    # Leave the exception handler before reloading so a failed warm-up's
+    # traceback no longer holds the new model in GPU memory.
+    if state.transcriber is None and previous_path:
+        try:
+            await load(previous_path)
+        except Exception:
+            logger.exception("Could not restore the previous voice model")
+    if state.transcriber is not None:
+        state.model_state = "ready"
+        return detail + " Modelul anterior este activ."
+    state.model_path = None
+    state.model_state = "error"
+    state.startup_error = detail
+    return detail
 
 
 BOOK_PATTERNS: tuple[tuple[str, str, str], ...] = (
@@ -267,38 +346,19 @@ async def lifespan(app: FastAPI):
     # while an inference is still running in its worker thread.
     app.state.gpu_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ro-asr-gpu")
     app.state.transcriber = None
-    app.state.model_state = "loading"
-    app.state.startup_error = None
     app.state.source_lock = asyncio.Lock()
     app.state.last_sample_result = None
     app.state.model_name = MODEL_NAME
+    app.state.model_path = None
     app.state.voice_settings = read_voice_settings()
 
-    async def initialize():
-        try:
-            transcriber, warmup, gpu_name = await asyncio.get_running_loop().run_in_executor(
-                app.state.gpu_executor, load_transcriber, app.state.model_name
-            )
-            app.state.transcriber = transcriber
-            app.state.warmup_seconds = warmup.inference_seconds
-            app.state.gpu_name = gpu_name
-            app.state.model_state = "ready"
-            logger.info("Voice app ready on %s; warm-up %.2fs", gpu_name, warmup.inference_seconds)
-        except Exception:
-            app.state.model_state = "error"
-            app.state.startup_error = (
-                "Modelul vocal nu a putut porni. Verifică jurnalul aplicației, "
-                "placa NVIDIA și fișierele modelului, apoi repornește aplicația vocală."
-            )
-            logger.exception("Could not initialize the voice model")
-
     # Serve the UI and readiness endpoint during model loading or GPU failure.
-    initialization = asyncio.create_task(initialize())
+    start_activation(MODEL_NAME)
     try:
         yield
     finally:
-        initialization.cancel()
-        await asyncio.gather(initialization, return_exceptions=True)
+        app.state.activation.cancel()
+        await asyncio.gather(app.state.activation, return_exceptions=True)
         app.state.gpu_executor.shutdown(wait=False, cancel_futures=True)
 
 
@@ -425,7 +485,10 @@ async def save_voice_settings(payload: VoiceSettingsPayload) -> JSONResponse:
 @app.get("/api/models")
 async def models_config() -> JSONResponse:
     config = normalize_model_config(read_model_config())
-    active = getattr(app.state, "model_name", MODEL_NAME)
+    active = app.state.model_name if app.state.model_state == "ready" else None
+    for model in config["models"]:
+        if model["id"] == active:
+            model["installed"] = True
     return JSONResponse(
         {
             "active": active,
@@ -441,7 +504,10 @@ async def models_config() -> JSONResponse:
 async def select_model(payload: ModelSelectionPayload) -> JSONResponse:
     if app.state.source_lock.locked():
         raise HTTPException(409, "Oprește microfonul sau redarea înainte de schimbarea modelului.")
-    model_id = _clean_model_id(payload.model)
+    try:
+        model_id = _clean_model_id(payload.model)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
     if getattr(app.state, "model_state", "loading") == "loading":
         raise HTTPException(409, "Așteaptă finalizarea încărcării modelului curent.")
     config = normalize_model_config(read_model_config())
@@ -453,40 +519,16 @@ async def select_model(payload: ModelSelectionPayload) -> JSONResponse:
         write_model_config(config)
         return JSONResponse({"success": True, "selected": model_id, "active": model_id, "loaded": True})
 
-    app.state.model_state = "loading"
-    app.state.startup_error = None
-    old_transcriber = app.state.transcriber
-    app.state.transcriber = None
-    try:
-        del old_transcriber
-        gc.collect()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-        transcriber, warmup, gpu_name = await asyncio.get_running_loop().run_in_executor(
-            app.state.gpu_executor, load_transcriber, model_id
-        )
-    except Exception as error:
-        app.state.model_state = "error"
-        app.state.startup_error = f"Modelul nu a putut fi încărcat: {error}"
-        logger.exception("Could not switch voice model to %s", model_id)
-        raise HTTPException(500, app.state.startup_error) from error
-
-    config["selected"] = model_id
-    write_model_config(config)
-    app.state.transcriber = transcriber
-    app.state.model_name = model_id
-    app.state.warmup_seconds = warmup.inference_seconds
-    app.state.gpu_name = gpu_name
-    app.state.model_state = "ready"
-    app.state.last_sample_result = None
-    logger.info("Voice model switched live to %s; warm-up %.2fs", model_id, warmup.inference_seconds)
+    error = await asyncio.shield(start_activation(model_id, save=True))
+    if error:
+        raise HTTPException(500, error)
     return JSONResponse(
         {
             "success": True,
             "selected": model_id,
             "active": model_id,
             "loaded": True,
-            "warmup_ms": round(warmup.inference_seconds * 1000),
+            "warmup_ms": round(app.state.warmup_seconds * 1000),
         }
     )
 
@@ -495,32 +537,27 @@ async def select_model(payload: ModelSelectionPayload) -> JSONResponse:
 async def install_model(payload: ModelInstallPayload) -> JSONResponse:
     if app.state.source_lock.locked():
         raise HTTPException(409, "Oprește microfonul sau redarea înainte de instalarea modelului.")
-    model_id = _clean_model_id(payload.model)
-    label = payload.label.strip() or model_label(model_id)
-    source = "custom"
-    note = "Model Hugging Face descărcat în cache."
-
-    if os.path.isdir(model_id):
-        source = "local"
-        note = "Folder local adăugat. Mută folderul împreună cu aplicația dacă schimbi calculatorul."
-    else:
-        try:
-            await asyncio.to_thread(
-                snapshot_download,
-                repo_id=model_id,
-                local_files_only=False,
-                resume_download=True,
-            )
-        except Exception as error:
-            logger.warning("Could not install model %s: %s", model_id, error)
-            raise HTTPException(400, f"Modelul nu a putut fi instalat: {error}") from error
-
+    try:
+        model_id = model_reference(payload.model)
+        await asyncio.to_thread(resolve_model, model_id)
+    except Exception as error:
+        logger.warning("Could not install voice model: %s", error)
+        raise HTTPException(400, f"Modelul nu a putut fi instalat: {error}") from error
     config = normalize_model_config(read_model_config())
-    models = [item for item in config["models"] if item["id"] != model_id]
-    models.append({"id": model_id, "label": label, "source": source, "note": note, "installed": True})
-    config["models"] = models
+    models = config["models"]
+    item = next((model for model in models if model["id"] == model_id), None)
+    if item is None:
+        local = os.path.isdir(model_id)
+        item = {
+            "id": model_id, "label": model_label(model_id), "source": "local" if local else "custom",
+            "note": "Folder local adăugat." if local else "Model Hugging Face descărcat în cache.",
+        }
+        models.append(item)
+    item["installed"] = True
+    if payload.label.strip():
+        item["label"] = payload.label.strip()
     write_model_config(config)
-    return JSONResponse({"success": True, "model": model_id, "models": normalize_model_config(config)["models"]})
+    return JSONResponse({"success": True, "model": model_id, "models": models})
 
 
 def decode_audio_file(path: Path) -> np.ndarray:

@@ -46,7 +46,7 @@
             <span class="source-index">MODEL</span>
             <div>
               <strong id="model-manager-title">Model vocal</strong>
-              <span>Alege modelul ASR folosit la următoarea pornire a aplicației vocale.</span>
+              <span>Alege modelul ASR folosit live de aplicația vocală.</span>
             </div>
           </div>
           <div class="model-manager-actions">
@@ -55,17 +55,19 @@
             <button class="secondary-button compact-button" id="model-apply-button" type="button" disabled>Folosește modelul</button>
           </div>
           <form class="model-install-form" id="model-install-form">
-            <label class="sr-only" for="model-install-input">Model Hugging Face sau folder local</label>
+            <label class="sr-only" for="model-install-input">ID sau link Hugging Face ori cale către un folder local</label>
             <input
               id="model-install-input"
               type="text"
-              placeholder="Hugging Face ID sau cale folder local"
+              placeholder="ID sau link Hugging Face ori folder local"
               autocomplete="off"
+              maxlength="500"
+              required
             />
             <button type="submit">Instalează / adaugă</button>
           </form>
-          <p class="model-manager-status" id="model-manager-status">
-            Schimbarea modelului se aplică după repornirea aplicației vocale.
+          <p class="model-manager-status" id="model-manager-status" role="status">
+            Schimbarea modelului se aplică live după confirmare.
           </p>
         </section>
 
@@ -212,7 +214,7 @@
       </footer>
     </div>
 
-    <script src="/i18n.js?v=4" defer></script>
-    <script src="/app.js?v=15" defer></script>
+    <script src="/i18n.js?v=6" defer></script>
+    <script src="/app.js?v=17" defer></script>
   </body>
 </html>

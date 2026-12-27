@@ -11,30 +11,32 @@
     'Testează cu un eșantion': 'Test with a sample',
     'Model vocal': 'Voice model',
     'Alege modelul ASR folosit live de aplicația vocală.': 'Choose the ASR model used live by the voice app.',
-    'Model vocal': 'Voice model',
     'Folosește modelul': 'Use model',
-    'Model Hugging Face sau folder local': 'Hugging Face model or local folder',
-    'Hugging Face ID sau cale folder local': 'Hugging Face ID or local folder path',
+    'ID sau link Hugging Face ori cale către un folder local': 'Hugging Face model ID, link or local folder path',
+    'ID sau link Hugging Face ori folder local': 'Hugging Face ID, link or local folder',
     'Instalează / adaugă': 'Install / add',
     'Schimbarea modelului se aplică live după confirmare.': 'Model changes apply live after confirmation.',
-    'Model selected for live loading. Wait for confirmation before using the microphone.': 'Model selected for live loading. Wait for confirmation before using the microphone.',
-    'Modelul curent este activ.': 'The current model is active.',
-    'Modelul se încarcă pe GPU. Așteaptă confirmarea.': 'The model is loading on the GPU. Wait for confirmation.',
-    'Alege un model și apasă Folosește modelul. Se schimbă live, fără restart.': 'Choose a model and press Use model. It changes live, without restart.',
     'Se încarcă modelul selectat pe GPU. Așteaptă confirmarea înainte de microfon.': 'Loading the selected model on the GPU. Wait for confirmation before using the microphone.',
     'Schimbare model': 'Changing model',
-    'Modelul vocal se încarcă live. Microfonul va porni după confirmare.': 'The voice model is loading live. The microphone will start after confirmation.',
+    'După încărcarea modelului poți porni microfonul.': 'You can start the microphone once the model has loaded.',
     'Setări audio': 'Audio settings',
     'Setările audio nu pot fi citite.': 'Audio settings cannot be read.',
     'Setările audio nu au putut fi salvate.': 'Audio settings could not be saved.',
     'Setările audio au fost salvate pentru microfon live și eșantioane.': 'Audio settings were saved for live microphone and samples.',
     'Lista de modele nu poate fi citită.': 'The model list cannot be read.',
     'Modelul nu a putut fi selectat.': 'The model could not be selected.',
-    'Model saved and loaded live.': 'Model saved and loaded live.',
-    'Modelul curent este deja activ.': 'The current model is already active.',
     'Se instalează sau se verifică modelul. Poate dura câteva minute la prima descărcare.': 'Installing or checking the model. The first download can take a few minutes.',
     'Modelul nu a putut fi instalat.': 'The model could not be installed.',
-    'Model adăugat în listă. Alege-l din meniu și apasă Folosește modelul.': 'Model added to the list. Choose it from the menu and press Use model.',
+    'Modelul este activ, dar selecția nu a putut fi salvată pentru următoarea pornire.': 'The model is active, but the choice could not be saved for next time.',
+    'Model invalid.': 'Invalid model.',
+    'Recunoașterea vocală necesită o placă NVIDIA cu CUDA disponibilă.': 'Voice recognition requires an NVIDIA GPU with CUDA available.',
+    'Folosește linkul paginii modelului Hugging Face sau un ID de forma autor/model.': 'Use the Hugging Face model page link or an owner/model ID.',
+    'Introdu un ID Hugging Face de forma autor/model sau un folder local existent.': 'Enter an owner/model ID or an existing local folder.',
+    'Model incompatibil. Alege un model Transformers Whisper, Parakeet TDT sau CTC.': 'Choose a compatible Transformers model for Whisper, Parakeet TDT or CTC.',
+    'Lipsește configurația modelului vocal sau a procesorului audio.': 'The speech model or audio processor configuration is missing.',
+    'Lipsesc fișierele de tokenizare ale modelului vocal.': 'The speech model tokenizer files are missing.',
+    'Lipsesc fișierele de ponderi ale modelului Transformers.': 'The Transformers model weights are missing or incomplete.',
+    'Model adăugat în listă. Apasă „Folosește modelul” pentru a-l activa.': 'Model added to the list. Press “Use model” to activate it.',
     'Aplicație vocală independentă. Microfonul pornește numai la cerere.': 'Independent voice app. The microphone starts only when requested.',
     'Alege un fișier': 'Choose a file',
     'Link YouTube': 'YouTube link',
@@ -128,6 +130,13 @@
     const text = String(value ?? '');
     if (language !== 'en') return text;
     if (Object.prototype.hasOwnProperty.call(english, text)) return english[text];
+    if (text.startsWith('Modelul nu a putut fi instalat: ')) return 'Model installation failed: ' + t(text.split(': ').slice(1).join(': '));
+    if (text.startsWith('Modelul nu a putut fi încărcat: ')) {
+      const restored = ' Modelul anterior este activ.';
+      const error = text.slice(text.indexOf(': ') + 2);
+      return 'Model loading failed: ' + (error.endsWith(restored)
+        ? t(error.slice(0, -restored.length)) + ' The previous model is active.' : t(error));
+    }
     for (const [pattern, replacement] of patterns) if (pattern.test(text)) return text.replace(pattern, replacement);
     return text;
   }
